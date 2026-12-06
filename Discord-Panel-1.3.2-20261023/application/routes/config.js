@@ -1,0 +1,107 @@
+'use strict';
+const { HttpError, json, readBody } = require('../lib/http-util');
+const { MESSAGE_LANGUAGE_MODES, normalizeMessageLanguage } = require('../lib/paths');
+const {
+  readConfig,
+  writeConfig,
+  sanitizeConfig,
+  saveBotConfig,
+} = require('../lib/store');
+const accounts = require('../lib/accounts-db');
+const {
+  requireSession,
+  requireConfigManager,
+  checkCsrf,
+  clientIp,
+} = require('../lib/session');
+
+async function routeConfig(method, pathname, req, res) {
+  if (!pathname.startsWith('/api/')) return false;
+
+  const session = await requireSession(req);
+  const ip = clientIp(req);
+
+  if (method === 'GET' && pathname === '/api/config') {
+    const config = await readConfig();
+    return json(res, 200, sanitizeConfig(config));
+  }
+
+  if (method === 'POST' && pathname === '/api/message-language') {
+    checkCsrf(req, session);
+    requireConfigManager(session);
+    const body = await readBody(req, 16 * 1024);
+    const messageLanguage = String(body.messageLanguage || '');
+    if (!MESSAGE_LANGUAGE_MODES.has(messageLanguage)) {
+      throw new HttpError(400, '机器人消息语言无效');
+    }
+    const config = await readConfig();
+    const changed = config.messageLanguage !== messageLanguage;
+    if (changed) {
+      config.messageLanguage = messageLanguage;
+      await writeConfig(config);
+      accounts.audit({
+        actor: session.username,
+        action: 'config.message_language',
+        target: messageLanguage,
+        ip,
+      });
+    }
+    return json(res, 200, {
+      ok: true,
+      changed,
+      messageLanguage: config.messageLanguage,
+    });
+  }
+
+  if (method === 'PUT' && pathname === '/api/config') {
+    checkCsrf(req, session);
+    requireConfigManager(session);
+    const body = await readBody(req);
+    const result = await saveBotConfig(body);
+    if (result.changed) {
+      accounts.audit({
+        actor: session.username,
+        action: 'config.update',
+        target: 'bot-config',
+        ip,
+        detail: {
+          servers: result.config.servers.length,
+          webhooks: result.config.webhookTargets.length,
+        },
+      });
+    }
+    return json(res, 200, {
+      ok: true,
+      changed: result.changed,
+      config: sanitizeConfig(result.config),
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/security-mode') {
+    checkCsrf(req, session);
+    requireConfigManager(session);
+    const body = await readBody(req, 16 * 1024);
+    if (typeof body.dryRun !== 'boolean') throw new HttpError(400, '安全模式值无效');
+    if (body.dryRun === false && body.confirmDisable !== true) {
+      throw new HttpError(400, '关闭安全模式必须明确确认');
+    }
+    const config = await readConfig();
+    const changed = config.dryRun !== body.dryRun;
+    if (changed) {
+      config.dryRun = body.dryRun;
+      await writeConfig(config);
+      accounts.audit({
+        actor: session.username,
+        action: body.dryRun ? 'security_mode.enable' : 'security_mode.disable',
+        target: 'dryRun',
+        ip,
+        result: body.dryRun ? 'ok' : 'warn',
+      });
+    }
+    return json(res, 200, { ok: true, dryRun: config.dryRun, changed });
+  }
+
+  return false;
+}
+
+module.exports = { routeConfig, normalizeMessageLanguage };

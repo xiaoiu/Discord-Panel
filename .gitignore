@@ -1,0 +1,28 @@
+# Local virtual environment & isolated panel state (SQLite DBs, ECC/AES keys, sessions)
+.venv/
+panel-state/
+private/
+shared/
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Databases, secrets & runtime artifacts
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pem
+*root-admin-bootstrap*
+.env
+.env.*
+
+# Archives & OS metadata
+*.zip
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>开始向导 · Discord 志愿者控制台</title>
+  <script src="/theme-init.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/i18n.js" defer></script>
+  <script src="/login-crypto.js" defer></script>
+  <script src="/setup.js" defer></script>
+</head>
+<body data-page="setup">
+  <div class="login-wrap setup-wrap">
+    <section class="login-card setup-card" aria-labelledby="setup-title">
+      <aside class="login-aside">
+        <div class="login-brand">
+          <button class="brand-mark theme-logo-button" type="button" data-theme-toggle aria-label="切换到深色模式" title="点击 Discord 图标切换到深色模式">
+            <img class="discord-mark" src="/discord-symbol.png" alt="" width="27" height="21">
+          </button>
+          <div class="login-brand-copy"><strong>志愿者控制台</strong><span>DISCORD OPERATIONS</span></div>
+        </div>
+        <div class="login-aside-main">
+          <p class="eyebrow">FIRST-RUN SETUP</p>
+          <h2>开始向导<br>初始化部署。</h2>
+          <p>配置 SQL 数据库路径，并创建第一个管理员账号。</p>
+        </div>
+        <div class="login-feature-list">
+          <span>数据库初始化</span>
+          <span>管理员账号</span>
+          <span>中英文界面</span>
+        </div>
+        <div class="login-aside-foot">DISCORD VOLUNTEER WORKSPACE</div>
+      </aside>
+
+      <div class="login-main setup-main">
+        <div class="login-controls">
+          <label class="language-control login-language-control">
+            <span>面板语言</span>
+            <select class="panel-language-select" aria-label="面板显示语言">
+              <option value="zh-CN">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </label>
+          <button class="button subtle theme-toggle" type="button" data-theme-toggle>切换到深色模式</button>
+        </div>
+
+        <p class="eyebrow">SETUP WIZARD</p>
+        <h1 id="setup-title">欢迎使用开始向导</h1>
+        <p class="muted">首次部署时填写数据库与管理员信息。完成后可直接登录控制台。</p>
+
+        <ol class="setup-steps" id="setup-steps" aria-label="向导步骤">
+          <li class="active" data-step-indicator="1"><span>1</span><em>数据库</em></li>
+          <li data-step-indicator="2"><span>2</span><em>管理员</em></li>
+          <li data-step-indicator="3"><span>3</span><em>完成</em></li>
+        </ol>
+
+        <form id="setup-form" autocomplete="on">
+          <!-- Step 1: database -->
+          <section class="setup-step active" data-step="1" aria-labelledby="step-db-title">
+            <h2 id="step-db-title">配置 SQL 数据库</h2>
+            <p class="muted">面板与 Bot 共用本地 SQLite 数据库，用于保存消息归档。请确认数据文件路径可写。</p>
+            <div class="form-grid single">
+              <label>
+                数据库文件路径
+                <input id="setup-db-path" name="dbPath" type="text" autocomplete="off" spellcheck="false" required maxlength="512">
+                <span class="field-hint">默认位于共享数据目录下的 received-messages.sqlite</span>
+              </label>
+              <label>
+                数据目录（状态根路径）
+                <input id="setup-state-dir" name="stateDir" type="text" autocomplete="off" spellcheck="false" required maxlength="512" readonly>
+                <span class="field-hint">由 PANEL_STATE_DIR 决定；private / shared 子目录写入用户与 Bot 配置</span>
+              </label>
+            </div>
+            <div class="setup-actions">
+              <button class="button secondary" type="button" id="setup-db-test">测试并初始化数据库</button>
+              <button class="button primary" type="button" id="setup-next-1">下一步</button>
+            </div>
+            <div id="setup-db-status" class="field-hint setup-status" role="status" aria-live="polite"></div>
+          </section>
+
+          <!-- Step 2: admin -->
+          <section class="setup-step" data-step="2" aria-labelledby="step-admin-title" hidden>
+            <h2 id="step-admin-title">创建第一个管理员</h2>
+            <p class="muted">该账号用于登录控制台。请使用至少 12 位的强密码，并妥善保存。</p>
+            <div class="form-grid single">
+              <label>
+                管理员用户名
+                <input id="setup-admin-username" name="username" type="text" autocomplete="username" required minlength="2" maxlength="64" pattern="[A-Za-z0-9_.@\-]+">
+                <span class="field-hint">2–64 位字母、数字或 . _ @ -</span>
+              </label>
+              <label>
+                密码（至少 12 位）
+                <input id="setup-admin-password" name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
+              </label>
+              <label>
+                确认密码
+                <input id="setup-admin-confirm" name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
+              </label>
+            </div>
+            <div class="setup-actions">
+              <button class="button secondary" type="button" id="setup-back-2">上一步</button>
+              <button class="button primary" type="button" id="setup-next-2">下一步</button>
+            </div>
+          </section>
+
+          <!-- Step 3: done -->
+          <section class="setup-step" data-step="3" aria-labelledby="step-done-title" hidden>
+            <h2 id="step-done-title">确认并完成初始化</h2>
+            <p class="muted">请核对下列信息。提交后将写入数据库配置并创建管理员账号。</p>
+            <dl class="setup-summary" id="setup-summary">
+              <div><dt>数据库文件</dt><dd id="summary-db-path">—</dd></div>
+              <div><dt>数据目录</dt><dd id="summary-state-dir">—</dd></div>
+              <div><dt>管理员用户名</dt><dd id="summary-username">—</dd></div>
+            </dl>
+            <div class="setup-actions">
+              <button class="button secondary" type="button" id="setup-back-3">上一步</button>
+              <button class="button primary" type="submit" id="setup-submit">完成初始化</button>
+            </div>
+          </section>
+
+          <!-- Success -->
+          <section class="setup-step" data-step="4" aria-labelledby="step-success-title" hidden>
+            <h2 id="step-success-title">初始化完成</h2>
+            <p class="muted">数据库与管理员账号已就绪。现在可以登录控制台。</p>
+            <ul class="check-list setup-check-list">
+              <li><span class="check">✓</span><span><b>数据库已初始化</b><small id="success-db-path">—</small></span></li>
+              <li><span class="check">✓</span><span><b>管理员账号已创建</b><small id="success-username">—</small></span></li>
+              <li><span class="check">✓</span><span><b>界面语言可随时切换</b><small>右上角选择简体中文或 English</small></span></li>
+            </ul>
+            <div class="setup-actions">
+              <a class="button primary" id="setup-goto-login" href="/">前往登录</a>
+            </div>
+          </section>
+        </form>
+
+        <div id="setup-error" class="form-error" role="alert" aria-live="polite"></div>
+        <p class="login-foot">开始向导 · 仅在首次部署时运行</p>
+      </div>
+    </section>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,7 @@
+<!-- @view {"page": "webhooks", "title": "Make Webhook · Discord 志愿者控制台"} -->
+<section class="view active" id="view-webhooks">
+        <div class="section-intro"><div><p class="eyebrow">MAKE.COM</p><h2>Webhook</h2><p class="muted">可配置多个 Make Webhook。完整地址仅在保存时提交，重新载入后只显示掩码。</p></div><button id="add-webhook" class="button secondary">＋ 添加 Webhook</button></div>
+        <div id="webhook-mode-callout" class="callout warning-callout"><b>当前为 dry-run</b><span>Bot 即使检测到提及，也只记录“计划发送”；不会向任何 Make Webhook 发出请求。</span></div>
+        <div id="webhook-cards" class="stack"></div>
+        <div class="save-row"><span class="muted">移除 Webhook 后点击保存即可生效。</span><button id="save-config-b" class="button primary">保存 Webhook 配置</button></div>
+      </section>
