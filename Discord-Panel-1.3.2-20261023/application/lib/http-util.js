@@ -17,7 +17,34 @@ function json(res, status, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function secureHeaders(res) {
+function isLoopbackPeer(req) {
+  const peer = req?.socket?.remoteAddress || '';
+  return peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+}
+
+// True only for a direct TLS socket, or when a loopback reverse proxy
+// (the supported deployment) reports the original scheme as HTTPS.
+// X-Forwarded-Proto from a non-loopback peer is never trusted, so a
+// direct HTTP client cannot spoof a secure connection.
+function isSecureRequest(req) {
+  if (req?.socket?.encrypted) return true;
+  if (!isLoopbackPeer(req)) return false;
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
+function sessionCookie(req, value, maxAge) {
+  const secure = isSecureRequest(req) ? '; Secure' : '';
+  return `panel_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
+}
+
+function secureHeaders(res, req) {
+  if (req && isSecureRequest(req)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -57,6 +84,8 @@ module.exports = {
   HttpError,
   json,
   secureHeaders,
+  isSecureRequest,
+  sessionCookie,
   parseCookies,
   readBody,
 };

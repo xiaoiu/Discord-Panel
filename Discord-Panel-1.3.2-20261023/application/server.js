@@ -28,7 +28,7 @@ const { serveStatic, redirectSetup } = require('./routes/static');
 const { ensureRoutingKey } = require('./lib/volunteer-routing');
 
 async function route(req, res) {
-  secureHeaders(res);
+  secureHeaders(res, req);
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const method = req.method || 'GET';
   const pathname = url.pathname;
@@ -110,7 +110,7 @@ async function main() {
   });
 
   server.listen(PORT, HOST, () => {
-    console.info(`[panel] Listening on ${HOST}:${PORT}; TLS is not configured`);
+    console.info(`[panel] Listening on ${HOST}:${PORT} (plain HTTP upstream; terminate TLS at a reverse proxy)`);
   });
 
   const close = () => server.close(() => process.exit(0));

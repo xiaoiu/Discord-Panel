@@ -47,6 +47,9 @@
     'HTTP · 暂未启用 TLS': 'HTTP · TLS not enabled',
     '控制面板在线 · HTTP 暂未启用 TLS': 'Control panel online · HTTP without TLS',
     'HTTP 明文连接 · 请避免在不可信网络登录': 'Unencrypted HTTP connection · avoid signing in on untrusted networks',
+    'HTTPS · TLS 已启用': 'HTTPS · TLS enabled',
+    '控制面板在线 · HTTPS TLS 已启用': 'Control panel online · HTTPS with TLS',
+    'HTTPS 加密连接': 'Encrypted HTTPS connection',
     '工作区 / DISCORD BOT': 'WORKSPACE / DISCORD BOT',
 
     // Language & notifications

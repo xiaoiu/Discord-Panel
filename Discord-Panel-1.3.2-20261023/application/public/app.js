@@ -113,6 +113,18 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const loginScreen = $('#login-screen');
 const appShell = $('#app-shell');
+function updateTlsStatus() {
+  // The panel itself speaks plain HTTP upstream; TLS is terminated by the
+  // reverse proxy, so the browser's own scheme is the ground truth here.
+  const secure = window.location.protocol === 'https:';
+  const box = $('#tls-status');
+  const sub = $('#tls-status-sub');
+  const footer = $('#tls-footer');
+  if (box) box.title = secure ? '控制面板在线 · HTTPS TLS 已启用' : '控制面板在线 · HTTP 暂未启用 TLS';
+  if (sub) sub.textContent = secure ? 'HTTPS · TLS 已启用' : 'HTTP · 暂未启用 TLS';
+  if (footer) footer.textContent = secure ? 'HTTPS 加密连接' : 'HTTP 明文连接 · 请避免在不可信网络登录';
+}
+updateTlsStatus();
 const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', collaboration: '账户与协作', audit: '操作记录' };
 
 function escapeHtml(value) {

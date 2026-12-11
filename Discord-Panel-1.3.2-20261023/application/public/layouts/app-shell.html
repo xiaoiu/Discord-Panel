@@ -74,7 +74,7 @@
           </div>
         </div>
       </nav>
-      <div class="side-bottom" title="控制面板在线 · HTTP 暂未启用 TLS"><span class="status-dot"></span><span class="side-bottom-title">控制面板在线</span><small class="side-bottom-sub">HTTP · 暂未启用 TLS</small></div>
+      <div class="side-bottom" id="tls-status" title="控制面板在线 · HTTP 暂未启用 TLS"><span class="status-dot"></span><span class="side-bottom-title">控制面板在线</span><small class="side-bottom-sub" id="tls-status-sub">HTTP · 暂未启用 TLS</small></div>
     </aside>
 
     <main id="main-content" class="main-area" tabindex="-1">
@@ -100,7 +100,7 @@
 
       {{VIEW}}
 
-      <footer class="page-footer" role="contentinfo"><span>Discord 志愿者控制台</span><span>HTTP 明文连接 · 请避免在不可信网络登录</span></footer>
+      <footer class="page-footer" role="contentinfo"><span>Discord 志愿者控制台</span><span id="tls-footer">HTTP 明文连接 · 请避免在不可信网络登录</span></footer>
     </main>
 
     <nav id="mobile-tabbar" class="mobile-tabbar" aria-label="手机底部导航">

@@ -1,5 +1,5 @@
 'use strict';
-const { HttpError, json, readBody, parseCookies } = require('../lib/http-util');
+const { HttpError, json, readBody, parseCookies, sessionCookie } = require('../lib/http-util');
 const accounts = require('../lib/accounts-db');
 const security = require('../lib/security');
 const {
@@ -60,7 +60,7 @@ async function routeAuth(method, pathname, req, res) {
         user: { ...clientUser(upgraded || user), isInitialAdmin: session.isInitialAdmin },
         csrf: session.csrf,
       }, {
-        'Set-Cookie': `panel_session=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`,
+        'Set-Cookie': sessionCookie(req, id, maxAge),
       });
     }
 
@@ -87,7 +87,7 @@ async function routeAuth(method, pathname, req, res) {
       user: { ...clientUser(result.user), isInitialAdmin: session.isInitialAdmin },
       csrf: session.csrf,
     }, {
-      'Set-Cookie': `panel_session=${id}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`,
+      'Set-Cookie': sessionCookie(req, id, maxAge),
     });
   }
 
@@ -158,7 +158,7 @@ async function routeAuth(method, pathname, req, res) {
     destroySession(parseCookies(req).panel_session);
     security.audit({ actor: session.username, action: 'auth.logout', ip: clientIp(req) });
     return json(res, 200, { ok: true }, {
-      'Set-Cookie': 'panel_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
+      'Set-Cookie': sessionCookie(req, '', 0),
     });
   }
 
