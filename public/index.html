@@ -1,0 +1,75 @@
+<!-- @view {"page": "overview", "title": "Discord 志愿者控制台"} -->
+<section class="view active" id="view-overview">
+        <div class="welcome-row">
+          <div>
+            <p class="overview-context"><span>当前账户</span> <span id="welcome-name">账户</span></p>
+            <h2>运行总览</h2>
+            <p class="muted">查看 Discord Bot 的配置、消息历史和目标状态。</p>
+          </div>
+          <span id="dry-run-pill" class="pill warning">安全模式：已开启</span>
+        </div>
+
+        <section class="panel-card overview-stats-panel">
+          <div class="card-heading compact-heading">
+            <h3>运行概览</h3>
+          </div>
+          <div class="metric-grid">
+            <article class="metric-card">
+              <span class="metric-label">已配置服务器</span>
+              <strong id="metric-servers">—</strong>
+              <span class="metric-note">Discord Guild</span>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">监听频道</span>
+              <strong id="metric-channels">—</strong>
+              <span class="metric-note">包含父频道</span>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">已配置 Thread</span>
+              <strong id="metric-threads">—</strong>
+              <span class="metric-note">按 Thread ID 匹配</span>
+            </article>
+            <article class="metric-card">
+              <span class="metric-label">启用的 Make 目标</span>
+              <strong id="metric-webhooks">—</strong>
+              <span class="metric-note">dry-run 下不会发送</span>
+            </article>
+          </div>
+        </section>
+
+        <div class="content-grid">
+          <article class="panel-card">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">安全与运行</p>
+                <h3>当前保护状态</h3>
+              </div>
+              <span class="pill success">已启用</span>
+            </div>
+            <ul class="check-list">
+              <li><span class="check">✓</span><span><b id="security-mode-summary">Make 出站发送被阻止</b><small id="security-mode-detail">Bot 不会向任何 Make Webhook 发出请求。</small></span></li>
+              <li><span class="check">✓</span><span><b>Webhook 链接仅显示掩码</b><small>完整地址只存于服务器，不写入页面或日志</small></span></li>
+              <li><span class="check">✓</span><span><b>面板不读取 Discord Bot Token</b><small>Token 仅由现有 Bot 服务使用</small></span></li>
+            </ul>
+          </article>
+          <article class="panel-card">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">快速入口</p>
+                <h3>管理操作</h3>
+              </div>
+            </div>
+            <div class="quick-links-list">
+              <a class="quick-link" data-goto="history" href="/history.html"><span>查看消息历史</span><b>→</b></a>
+              <a class="quick-link" data-goto="configuration" href="/servers.html"><span>编辑服务器与频道</span><b>→</b></a>
+              <a class="quick-link" data-goto="webhooks" href="/webhooks.html"><span>管理多个 Make 目标</span><b>→</b></a>
+              <a class="quick-link" data-goto="routing" href="/routing.html"><span>管理志愿者路由与冲突裁决</span><b>→</b></a>
+            </div>
+          </article>
+        </div>
+
+        <div class="note-box">
+          <strong>志愿者加密路由已启用</strong>
+          <p>支持导入 .xlsx 表格建立志愿者与管理者的加密映射；检测到同一 UserID 归属冲突时自动保留消息、暂停转发并标记黄色警告 ⚠️ 等待上级裁决。</p>
+        </div>
+      </section>

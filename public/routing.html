@@ -1,0 +1,94 @@
+<!-- @view {"page": "routing", "title": "志愿者路由 · Discord 志愿者控制台"} -->
+<section class="view active" id="view-routing">
+        <div class="section-intro">
+          <div>
+            <p class="eyebrow">ENCRYPTED VOLUNTEER ROUTING</p>
+            <h2>志愿者路由</h2>
+            <p class="muted">支持通过 Excel（.xlsx）表格导入志愿者名单并经 AES-256-GCM 加密写入数据库。若同一 UserID 同时出现在多位管理者名单中，涉及的管理者、其上级中层与 BOSS 均可查看；跨中层冲突仅 BOSS 最终裁决，Bot 收到其消息后将保留入库、暂不转发并标记黄色警告，等待上级确认归属。</p>
+          </div>
+          <div class="intro-actions">
+            <span class="pill success">AES-256-GCM 加密存储</span>
+            <a class="button secondary" id="download-routing-template" href="/api/routing/template.xlsx" download>下载 .xlsx 模板</a>
+          </div>
+        </div>
+
+        <article class="panel-card">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">EXCEL IMPORT</p>
+              <h3>表格导入（.xlsx）</h3>
+            </div>
+            <span id="routing-viewer-scope" class="pill neutral">按权限隔离视图</span>
+          </div>
+          <form id="routing-import-form" class="routing-import-grid">
+            <label class="grow">选择 Excel 文件（仅支持 .xlsx）
+              <input id="routing-xlsx-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+              <span class="field-hint">支持表头：UserID、志愿者姓名、负责管理者、Make目标ID(可选)、备注(可选)。</span>
+            </label>
+            <label id="routing-default-manager-wrap">默认负责管理者（表格未填时生效）
+              <select id="routing-default-manager"></select>
+            </label>
+            <div class="form-actions">
+              <button id="routing-import-submit" class="button primary" type="submit">导入并加密保存</button>
+            </div>
+          </form>
+          <div id="routing-import-summary" class="field-hint routing-import-summary" role="status" aria-live="polite"></div>
+        </article>
+
+        <article class="panel-card" id="dedicated-target-alerts-card">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">WEBHOOK ALERTS</p>
+              <h3>专属 Webhook 失效告警</h3>
+            </div>
+            <span id="dedicated-alert-count-pill" class="pill warning" hidden>⚠️ 0 条</span>
+          </div>
+          <p class="muted card-lead">专属目标失效时消息停发、绝不广播；告警报给负责管理者、其上级中层与 BOSS；管理者未分配时报给管理者与 BOSS。</p>
+          <div id="dedicated-target-alert-list" class="conflict-list"></div>
+        </article>
+
+        <article class="panel-card" id="conflict-messages-card">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">CONFLICT INTERCEPTIONS</p>
+              <h3>待确认冲突消息</h3>
+            </div>
+            <div class="inline-field">
+              <span id="conflict-msg-count-pill" class="pill warning" hidden>⚠️ 0 条待确认</span>
+              <button id="refresh-routing" class="button subtle" type="button">刷新</button>
+            </div>
+          </div>
+          <p class="muted card-lead">同一 UserID 存在于多个管理者名单时，消息不会被转发，而是保留在此并标记黄色警告 ⚠️；同分支冲突可由中层裁决，跨中层冲突仅 BOSS 最终裁决；管理者只能让渡给对方。</p>
+          <div id="conflict-message-list" class="conflict-list"></div>
+        </article>
+
+        <article class="panel-card">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">ENCRYPTED ROSTER</p>
+              <h3>志愿者加密路由名单</h3>
+            </div>
+            <span id="routing-total-pill" class="pill neutral">共 0 条映射</span>
+          </div>
+
+          <div class="routing-filter-row">
+            <label class="grow">筛选名单
+              <input id="routing-search" type="search" placeholder="按 UserID、志愿者姓名或负责管理者筛选…" autocomplete="off">
+            </label>
+            <label class="toggle routing-conflict-only">
+              <input id="routing-only-conflicts" type="checkbox">
+              <span>仅看冲突条目</span>
+            </label>
+          </div>
+
+          <div id="routing-list" class="routing-list"></div>
+
+          <form id="routing-add-form" class="form-grid compact user-create">
+            <label>志愿者 UserID（17–20 位数字）<input id="route-user-id" type="text" inputmode="numeric" pattern="\d{17,20}" placeholder="例如 123456789012345678" required></label>
+            <label>志愿者姓名<input id="route-volunteer-name" type="text" maxlength="100" placeholder="可选"></label>
+            <label id="route-manager-wrap">负责管理者<select id="route-manager-select"></select></label>
+            <label>专属 Make 目标（可选）<select id="route-webhook-select"><option value="">跟随全部已启用目标</option></select></label>
+            <div class="form-actions"><button class="button secondary" type="submit">＋ 添加单条映射</button></div>
+          </form>
+        </article>
+      </section>

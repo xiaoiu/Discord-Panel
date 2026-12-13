@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_DIR="$ROOT_DIR/Discord-Panel-1.3.2-20261023/application"
+APP_DIR="$ROOT_DIR"
 VENV_DIR="$ROOT_DIR/.venv"
 
 if [[ "${1:-}" == "--lan" ]]; then

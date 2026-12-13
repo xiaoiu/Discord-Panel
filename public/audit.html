@@ -1,0 +1,29 @@
+<!-- @view {"page": "audit", "title": "操作记录 · Discord 志愿者控制台"} -->
+<section class="view subpage-view active" id="view-audit">
+        <div class="subpage-back-row">
+          <a class="back-link" href="/collaboration.html"><span aria-hidden="true">←</span><span>返回账户与协作</span></a>
+        </div>
+
+        <div class="section-intro">
+          <div>
+            <p class="eyebrow">TEAM ACCESS / AUDIT LOG</p>
+            <h2>操作记录</h2>
+            <p class="muted">记录登录、密码变更、账户管理与安全模式切换操作。BOSS 可见全部；中层仅见自己与下属管理者范围；管理者仅见自己。</p>
+          </div>
+          <span class="pill neutral">审计记录 · 按作用域可见</span>
+        </div>
+
+        <article class="panel-card audit-controls">
+          <label class="grow">筛选操作记录<input id="audit-search" type="search" placeholder="按操作类型、操作人或目标筛选…" autocomplete="off"></label>
+          <button id="refresh-audit" class="button primary" type="button">刷新</button>
+        </article>
+
+        <div class="history-toolbar">
+          <span id="audit-count" class="muted">读取最近操作记录…</span>
+          <button id="audit-older" class="button secondary" type="button" disabled>加载更早记录</button>
+        </div>
+
+        <article class="panel-card audit-page-card">
+          <div id="audit-list" class="audit-list audit-list-full"></div>
+        </article>
+      </section>

@@ -18,7 +18,7 @@
 
 ## 项目简介
 
-**Discord Volunteer Console（Discord 志愿者控制台）** 是一套轻量、自托管、零外部数据库依赖（基于 Node.js 原生 `node:sqlite`）的双进程运维与协作平台。它将 **Discord Gateway 监听机器人** 与 **Web 管理控制台** 解耦运行，在保护 Bot Token 与 Webhook 完整地址不外泄的前提下，提供本地消息只读归档、`.xlsx` 志愿者名单加密导入、跨管理员归属冲突自动拦截，以及默认开启的 `Dry-run` 出站安全保护。
+**Discord Volunteer Console（Discord 志愿者控制台）** 是一套轻量、自托管、零外部数据库依赖（基于 Node.js 原生 `node:sqlite`）的双进程运维与协作平台。它将 **Discord Gateway 监听机器人** 与 **Web 管理控制台** 解耦运行，在保护 Bot Token 与 Webhook 完整地址不外泄的前提下，提供本地消息只读归档、`.xlsx` 志愿者名单加密导入、跨管理者归属冲突自动拦截，以及默认开启的 `Dry-run` 出站安全保护。
 
 ---
 
@@ -27,11 +27,11 @@
 | 模块 | 核心能力 | 安全与工程细节 |
 | :--- | :--- | :--- |
 | **总览与安全阀** | 实时展示监听服务器、父频道、Thread 与启用 Webhook 数量 | 默认启用 `Dry-run` 拦截所有出站请求；通过顶栏账户徽章五连击唤出分段式安全档位滑块 |
-| **志愿者加密路由** | 支持 `.xlsx` 批量导入与单条录入志愿者 `UserID → 负责管理员` 映射 | 落盘采用 `AES-256-GCM` 加密载荷 + `HMAC-SHA256` 盲索引，数据库不留明文名单 |
-| **冲突拦截与裁决** | 同一 `UserID` 同时存在于多位管理员名单时，双方中层与 BOSS 均可见 | 命中冲突的消息自动**暂停 Make 转发**、本地保留并打上黄色 `⚠️` 警告气泡，等待上级确认归属 |
+| **志愿者加密路由** | 支持 `.xlsx` 批量导入与单条录入志愿者 `UserID → 负责管理者` 映射 | 落盘采用 `AES-256-GCM` 加密载荷 + `HMAC-SHA256` 盲索引，数据库不留明文名单 |
+| **冲突拦截与裁决** | 同一 `UserID` 同时存在于多位管理者名单时，涉及的管理者、其上级中层与 BOSS 均可见；跨中层冲突仅 BOSS 最终裁决 | 命中冲突的消息自动**暂停 Make 转发**、本地保留并打上黄色 `⚠️` 警告气泡，等待上级确认归属 |
 | **消息历史归档** | 按服务器与父频道 / Thread 分页查阅本地归档消息、回执状态与附件 | 仅归档启用后实际接收的消息，不回查 Discord 历史 API；支持关键词即时检索 |
 | **多目标 Webhook** | 配置任意数量的 HTTPS Make Webhook 目标并支持独立启停 | 提交后永久掩码化展示，完整 URL 仅保存在服务端受控配置中，不写入前端或日志 |
-| **账户与审计体系** | 四级角色（`root` / `admin` / `manager` / `operator`）+ 独立操作审计页 | 登录全程采用 `PBKDF2 + HMAC` 挑战-应答零明文传输，保留最近 5 次密码轮换防重用记录 |
+| **账户与审计体系** | 四层组织（BOSS `boss` → 中层 `middle` → 管理者 `manager` → 志愿者；`root` 隐藏灾备）+ 独立操作审计页 | 登录全程采用 `PBKDF2 + HMAC` 挑战-应答零明文传输，保留最近 5 次密码轮换防重用记录 |
 
 ---
 
@@ -53,11 +53,11 @@ flowchart LR
 
     subgraph Decision["志愿者路由判定"]
         UNIQ["唯一归属 / 无冲突"]
-        CONF["⚠️ 跨管理员名单冲突<br/>暂停转发 · 标记待确认"]
+        CONF["⚠️ 跨管理者名单冲突<br/>暂停转发 · 标记待确认"]
     end
 
     MAKE["Make.com Webhooks<br/>(HTTPS 目标组)"]
-    ADMIN["中层管理员 / BOSS<br/>Web 控制台裁决"]
+    ADMIN["管理者 / 中层 / BOSS<br/>Web 控制台裁决"]
 
     DG --> BOT
     BOT -->|"固定英文回执"| DR
@@ -84,9 +84,7 @@ flowchart LR
 
 ```bash
 # 1. 安装应用依赖（discord.js 与 exceljs）
-cd Discord-Panel-1.3.2-20261023/application
 npm install
-cd ../..
 
 # 2. 本机回环模式启动（默认监听 http://127.0.0.1:3000）
 ./start-panel.sh
@@ -95,7 +93,7 @@ cd ../..
 ./start-panel.sh --lan
 ```
 
-首次启动并打开浏览器访问 `http://127.0.0.1:3000/setup.html` 时，系统会自动引导完成 **SQLite 数据库路径校验** 与 **首个管理员账号初始化**。
+首次启动并打开浏览器访问 `http://127.0.0.1:3000/setup.html` 时，系统会自动引导完成 **SQLite 数据库路径校验** 与 **首个 BOSS 账号初始化**。
 
 ### 3. 常用环境变量
 
@@ -121,18 +119,17 @@ cd ../..
 
 ```text
 .
+├── server.js / bot-index.js                 # 面板与 Bot 入口
 ├── start-panel.sh                           # 本地与局域网隔离环境一键启动脚本
-├── docs/wiki/                               # 项目完整工程百科（架构 / 路由 / 安全 / 运维）
-└── Discord-Panel-1.3.2-20261023/
-    └── application/
-        ├── server.js                        # Web 控制台 HTTP 入口
-        ├── bot-index.js                     # Discord Bot 独立进程入口
-        ├── history-schema.js                # 消息归档与志愿者加密路由表结构定义
-        ├── deploy.sh / uninstall.sh         # Ubuntu systemd + Nginx 生产环境部署与卸载脚本
-        ├── bot/                             # Discord 消息解析、回执、路由冲突拦截与 Make 转发
-        ├── lib/                             # 加密原语、会话挑战、SQLite 存储与志愿者路由核心库
-        ├── routes/                          # REST API 路由（认证、配置、历史、路由、用户、审计）
-        └── public/                          # 前端视图模板、样式体系、端侧密码学与双语引擎
+├── deploy.sh / uninstall.sh                 # Ubuntu systemd + Nginx 部署与卸载脚本
+├── package.json / package-lock.json         # Node 依赖与脚本
+├── bot/                                     # Discord 消息解析、回执、冲突拦截与 Make 转发
+├── lib/                                     # 加密、会话、SQLite 存储与志愿者路由核心库
+├── routes/                                  # REST API 路由
+├── public/                                  # 前端视图、样式与双语引擎
+├── tests/                                   # 访问策略、账号迁移与安全回归测试
+├── tools/reissue-root.js                    # Root 灾备凭据重发工具
+└── docs/                                    # 部署/升级说明与工程百科
 ```
 
 ---
@@ -143,8 +140,8 @@ cd ../..
 
 1. [**百科首页与全局导览（Home）**](./docs/wiki/Home.md) —— 页面路由清单、核心概念速查与目录指引
 2. [**系统架构与双库存储模型**](./docs/wiki/Architecture-and-Dataflow.md) —— 双进程协作机制、SQLite 表结构与严格 CSP 渲染管线
-3. [**志愿者加密路由与冲突裁决指南**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) —— `.xlsx` 导入规范、盲索引加密存储、跨管理员可见性与黄色 `⚠️` 裁决闭环
-4. [**安全架构、零明文认证与权限矩阵**](./docs/wiki/Security-and-Access-Control.md) —— PBKDF2 挑战-应答、一次性 `root` 灾备信封与四级角色权限边界
+3. [**志愿者加密路由与冲突裁决指南**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) —— `.xlsx` 导入规范、盲索引加密存储、跨管理者可见性与黄色 `⚠️` 裁决闭环
+4. [**安全架构、零明文认证与权限矩阵**](./docs/wiki/Security-and-Access-Control.md) —— PBKDF2 挑战-应答、一次性 `root` 灾备信封与四层账号权限边界
 5. [**部署、局域网调试与生产运维手册**](./docs/wiki/Deployment-and-Operations.md) —— 局域网访问、Ubuntu + Nginx + systemd 生产上线、数据备份与排障
 
 ---
