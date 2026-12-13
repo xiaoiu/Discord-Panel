@@ -178,14 +178,15 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     await admin.expect(200, '/api/config', { method: 'PUT', body: JSON.stringify(cfg) });
     const q = '/api/history?guildId=333333333333333333&channelId=444444444444444444';
     const hAdmin = await admin.expect(200, q);
-    const hOp = await O.expect(200, q);
+    // Lucas rule: operators have no history access; managers only query
+    // config-registered channels; boss queries everything.
+    await O.expect(403, q);
     const hMgrB = await B.expect(200, q);
+    await B.expect(403, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
+    await admin.expect(200, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
     assert.ok(hAdmin.messages.length >= 3);
-    assert.ok(hOp.messages.every((m) => !m.conflictFlag && !m.routingManager && m.conflictManagers.length === 0));
-    assert.ok(!hOp.messages.some((m) => m.id === '555555555555555552'));
-    assert.ok(!hMgrB.messages.some((m) => m.id === '555555555555555551' && false)); // visible to involved mgr
     assert.ok(hMgrB.messages.some((m) => m.id === '555555555555555552'));
-    ok('history RBAC: operator sees only public, redacted rows; manager sees own conflicts');
+    ok('history RBAC: operator blocked; manager registered channels only; boss all');
 
     // ---- Audit hardening ----
     const aud = await admin.expect(200, '/api/audit?limit=-1');

@@ -18,6 +18,7 @@ const {
   buildTemplateXlsxBuffer,
   resolveConflictForRouting,
 } = require('../lib/volunteer-routing');
+const { visibleWebhookTargets, canSeeDedicatedTargetAlert } = require('../lib/access-policy');
 
 function formatConflictMessageRow(row) {
   let managers = [];
@@ -72,7 +73,7 @@ function listConflictMessagesForViewer(db, viewer) {
   return rows.map(formatConflictMessageRow);
 }
 
-async function loadRoutingReferenceSets() {
+async function loadRoutingReferenceSets(session) {
   const [usersData, config] = await Promise.all([readUsers(), readConfig()]);
   const validManagers = new Map();
   const visibleManagers = [];
@@ -85,13 +86,37 @@ async function loadRoutingReferenceSets() {
       }
     }
   }
-  const webhookTargets = (config.webhookTargets || []).map((w) => ({
+  // Prefix isolation: managers only reference their own targets; boss all.
+  const visibleTargets = session
+    ? visibleWebhookTargets(session, config.webhookTargets || [])
+    : (config.webhookTargets || []);
+  const webhookTargets = visibleTargets.map((w) => ({
     id: w.id,
     name: w.name,
     enabled: Boolean(w.enabled),
   }));
   const validWebhookIds = new Set(webhookTargets.map((w) => w.id));
   return { validManagers, visibleManagers, webhookTargets, validWebhookIds };
+}
+
+function listDedicatedTargetAlertsForViewer(db, viewer) {
+  const rows = db
+    .prepare(`SELECT * FROM received_messages
+              WHERE make_status = 'dedicated_target_unavailable'
+              ORDER BY created_at DESC LIMIT 100`)
+    .all();
+  return rows
+    .filter((row) => canSeeDedicatedTargetAlert(viewer, row))
+    .map((row) => ({
+      id: row.message_id,
+      guildId: row.guild_id,
+      channelId: row.channel_id,
+      timestamp: row.created_at,
+      displayName: row.display_name || row.global_name || row.username || row.user_id,
+      volunteerName: row.volunteer_name || null,
+      routingManager: row.routing_manager || null,
+      content: row.content || '',
+    }));
 }
 
 async function routeRouting(method, pathname, req, res) {
@@ -118,7 +143,8 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'GET' && pathname === '/api/routing') {
     const routes = listRoutesForViewer(db, session);
     const conflictMessages = listConflictMessagesForViewer(db, session);
-    const { visibleManagers, webhookTargets } = await loadRoutingReferenceSets();
+    const dedicatedTargetAlerts = listDedicatedTargetAlertsForViewer(db, session);
+    const { visibleManagers, webhookTargets } = await loadRoutingReferenceSets(session);
 
     const conflictUserMap = new Map();
     for (const r of routes) {
@@ -142,6 +168,7 @@ async function routeRouting(method, pathname, req, res) {
       routes,
       conflictUsers: [...conflictUserMap.values()],
       conflictMessages,
+      dedicatedTargetAlerts,
       managers: visibleManagers,
       webhookTargets,
     });
@@ -163,7 +190,7 @@ async function routeRouting(method, pathname, req, res) {
     if (!buffer.length || buffer.length > 8 * 1024 * 1024) {
       throw new HttpError(400, 'Excel 文件为空或超过 8 MB 限制');
     }
-    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets();
+    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets(session);
     let result;
     try {
       result = await importXlsxBuffer(db, {
@@ -195,7 +222,7 @@ async function routeRouting(method, pathname, req, res) {
     const targetManager = isBoss(session.role)
       ? (String(body.managerUsername || '').trim() || session.username)
       : session.username;
-    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets();
+    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets(session);
     let lookup;
     try {
       lookup = upsertVolunteerRoute(db, {
@@ -252,7 +279,7 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'POST' && pathname === '/api/routing/resolve') {
     checkCsrf(req, session);
     const body = await readBody(req, 16 * 1024);
-    const { validManagers } = await loadRoutingReferenceSets();
+    const { validManagers } = await loadRoutingReferenceSets(session);
     let outcome;
     try {
       outcome = resolveConflictForRouting(db, {

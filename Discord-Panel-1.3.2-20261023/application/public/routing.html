@@ -35,6 +35,18 @@
           <div id="routing-import-summary" class="field-hint routing-import-summary" role="status" aria-live="polite"></div>
         </article>
 
+        <article class="panel-card" id="dedicated-target-alerts-card">
+          <div class="card-heading">
+            <div>
+              <p class="eyebrow">WEBHOOK ALERTS</p>
+              <h3>专属 Webhook 失效告警</h3>
+            </div>
+            <span id="dedicated-alert-count-pill" class="pill warning" hidden>⚠️ 0 条</span>
+          </div>
+          <p class="muted card-lead">专属目标失效时消息停发、绝不广播；告警只报给 BOSS 与志愿者对应的中层干部。</p>
+          <div id="dedicated-target-alert-list" class="conflict-list"></div>
+        </article>
+
         <article class="panel-card" id="conflict-messages-card">
           <div class="card-heading">
             <div>

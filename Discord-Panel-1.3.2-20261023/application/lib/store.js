@@ -211,7 +211,8 @@ function maskUrl(value) {
   }
 }
 
-function sanitizeConfig(config) {
+function sanitizeConfig(config, session) {
+  const { visibleWebhookTargets } = require('./access-policy');
   return {
     servers: config.servers.map((s) => ({
       guildId: s.guildId,
@@ -219,7 +220,7 @@ function sanitizeConfig(config) {
       channelIds: s.channelIds,
       threadIds: s.threadIds,
     })),
-    webhookTargets: config.webhookTargets.map((w) => ({
+    webhookTargets: (session ? visibleWebhookTargets(session, config.webhookTargets) : config.webhookTargets).map((w) => ({
       id: w.id,
       name: w.name,
       enabled: Boolean(w.enabled),
@@ -280,7 +281,7 @@ async function writeConfig(config) {
   await atomicWrite(CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 0o660);
 }
 
-async function saveBotConfig(body) {
+async function saveBotConfig(body, session) {
   return withConfigLock(async () => {
     if (!body || typeof body !== 'object') {
       throw new HttpError(400, '请求格式无效');
@@ -327,9 +328,30 @@ async function saveBotConfig(body) {
     if (new Set(webhookTargets.map((w) => w.id)).size !== webhookTargets.length) {
       throw new HttpError(400, 'Webhook 目标 ID 无效');
     }
+    // Webhook prefix isolation (temporary, see access-policy): a manager may
+    // only submit targets whose name carries their own username prefix;
+    // targets they cannot see are preserved, never wiped by a full save.
+    const { isBossRole, canSeeWebhookTarget, webhookNameHasOwnerPrefix } = require('./access-policy');
+    let mergedTargets = webhookTargets;
+    if (session && !isBossRole(session.role)) {
+      for (const target of webhookTargets) {
+        if (!webhookNameHasOwnerPrefix(target.name, session.username)) {
+          throw new HttpError(400, `Webhook 名称必须以你的用户名作前缀（例如 ${session.username}-目标名）`);
+        }
+        const old = oldTargets.get(target.id);
+        if (old && !canSeeWebhookTarget(session, old)) {
+          throw new HttpError(403, '无权修改他人的 Webhook 目标');
+        }
+      }
+      const submittedIds = new Set(webhookTargets.map((w) => w.id));
+      const preserved = previous.webhookTargets.filter(
+        (w) => !submittedIds.has(w.id) && !canSeeWebhookTarget(session, w),
+      );
+      mergedTargets = [...preserved, ...webhookTargets];
+    }
     const newConfig = {
       servers,
-      webhookTargets,
+      webhookTargets: mergedTargets,
       messageLanguage: normalizeMessageLanguage(previous.messageLanguage),
       dryRun: previous.dryRun !== false,
       updatedAt: new Date().toISOString(),

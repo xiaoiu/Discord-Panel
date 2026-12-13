@@ -860,7 +860,7 @@ $('#webhook-cards')?.addEventListener('click', (event) => {
 });
 $('#add-webhook')?.addEventListener('click', () => {
   if (!canManageOperations()) return;
-  configData.webhookTargets.push({ id: window.httpCompat.randomId('target').replace(/[^A-Za-z0-9_-]/g, ''), name: `Make Webhook ${configData.webhookTargets.length + 1}`, enabled: true, configured: false, maskedUrl: null });
+  configData.webhookTargets.push({ id: window.httpCompat.randomId('target').replace(/[^A-Za-z0-9_-]/g, ''), name: `${currentUser?.username || 'Make'}-Webhook ${configData.webhookTargets.length + 1}`, enabled: true, configured: false, maskedUrl: null });
   renderWebhookCards();
   markConfigDirty(true);
   $('#webhook-cards .webhook-card:last-child')?.classList.add('card-enter');
@@ -1369,6 +1369,47 @@ function renderRoutingSelectors() {
   }
 }
 
+function renderDedicatedTargetAlerts() {
+  const root = $('#dedicated-target-alert-list');
+  const pill = $('#dedicated-alert-count-pill');
+  if (!root || !routingData) return;
+  const list = routingData.dedicatedTargetAlerts || [];
+  if (pill) {
+    pill.hidden = !list.length;
+    pill.textContent = `⚠️ ${list.length} 条`;
+  }
+  root.replaceChildren();
+  if (!list.length) {
+    root.innerHTML = '<div class="empty-state"><strong>当前没有专属 Webhook 失效告警</strong></div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const msg of list) {
+    const card = document.createElement('article');
+    card.className = 'conflict-card';
+    const head = document.createElement('div');
+    head.className = 'conflict-card-head';
+    const warn = document.createElement('span');
+    warn.className = 'conflict-badge';
+    warn.textContent = '⛔ 专属目标失效 · 已停发';
+    const author = document.createElement('strong');
+    author.textContent = msg.volunteerName || msg.displayName || '未知志愿者';
+    const mgr = document.createElement('span');
+    mgr.className = 'pill neutral';
+    mgr.textContent = `对应中层：${msg.routingManager || '未分配'}`;
+    const time = document.createElement('time');
+    time.className = 'message-time';
+    time.textContent = formatAuditTime(msg.timestamp);
+    head.append(warn, author, mgr, time);
+    const body = document.createElement('div');
+    body.className = 'conflict-card-content';
+    body.textContent = msg.content || '（空消息）';
+    card.append(head, body);
+    frag.append(card);
+  }
+  root.append(frag);
+}
+
 function renderConflictMessages() {
   const root = $('#conflict-message-list');
   const pill = $('#conflict-msg-count-pill');
@@ -1592,6 +1633,7 @@ async function loadRouting() {
     routingData = await api('/api/routing');
     renderRoutingSelectors();
     renderConflictMessages();
+    renderDedicatedTargetAlerts();
     renderRoutingList();
   } catch (e) {
     showToast(e.message, true);

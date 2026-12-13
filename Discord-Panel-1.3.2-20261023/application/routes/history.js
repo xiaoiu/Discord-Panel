@@ -3,6 +3,7 @@ const { HttpError, json } = require('../lib/http-util');
 const { getHistoryDb, readConfig, isSnowflake } = require('../lib/store');
 const { requireSession } = require('../lib/session');
 const { isBoss } = require('../lib/routing-core');
+const { canAccessChannel } = require('../lib/access-policy');
 
 function encodeHistoryCursor(row) {
   return Buffer.from(JSON.stringify([row.created_at, row.message_id])).toString('base64url');
@@ -53,6 +54,11 @@ function buildRoleScopeSql(session) {
 async function routeHistory(method, pathname, req, res, url) {
   if (!pathname.startsWith('/api/history')) return false;
   const session = await requireSession(req);
+  // Temporary rule: operators have no history access; boss queries all
+  // channels, managers only config-registered channels (see access-policy).
+  if (!isBoss(session.role) && session.role !== 'manager') {
+    throw new HttpError(403, '当前账户无权查询消息历史');
+  }
   const historyDb = getHistoryDb();
   const scope = buildRoleScopeSql(session);
 
@@ -69,6 +75,7 @@ async function routeHistory(method, pathname, req, res, url) {
       .prepare(`SELECT DISTINCT channel_id, parent_id FROM received_messages WHERE guild_id = ?${scope.clause} ORDER BY channel_id`)
       .all(guildId, ...scope.params);
     for (const row of archived) {
+      if (!canAccessChannel(session, server, row.channel_id, row.parent_id)) continue;
       if (!channels.has(row.channel_id)) {
         channels.set(row.channel_id, { id: row.channel_id, type: row.parent_id ? 'Thread' : '频道' });
       }
@@ -84,8 +91,18 @@ async function routeHistory(method, pathname, req, res, url) {
       throw new HttpError(400, '服务器或频道 ID 无效');
     }
     const config = await readConfig();
-    if (!config.servers.some((s) => s.guildId === guildId)) {
+    const server = config.servers.find((s) => s.guildId === guildId);
+    if (!server) {
       throw new HttpError(403, '该服务器尚未加入面板配置');
+    }
+    if (!canAccessChannel(session, server, channelId)) {
+      // Allow threads whose parent channel is registered.
+      const parentRow = historyDb
+        .prepare('SELECT parent_id FROM received_messages WHERE guild_id = ? AND channel_id = ? AND parent_id IS NOT NULL LIMIT 1')
+        .get(guildId, channelId);
+      if (!canAccessChannel(session, server, channelId, parentRow?.parent_id)) {
+        throw new HttpError(403, '该频道未登记，无权查询');
+      }
     }
     const rows = before
       ? (() => {
