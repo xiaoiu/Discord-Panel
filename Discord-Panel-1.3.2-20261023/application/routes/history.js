@@ -2,6 +2,7 @@
 const { HttpError, json } = require('../lib/http-util');
 const { getHistoryDb, readConfig, isSnowflake } = require('../lib/store');
 const { requireSession } = require('../lib/session');
+const { isBoss } = require('../lib/routing-core');
 
 function encodeHistoryCursor(row) {
   return Buffer.from(JSON.stringify([row.created_at, row.message_id])).toString('base64url');
@@ -20,10 +21,40 @@ function decodeHistoryCursor(cursor) {
   }
 }
 
+function buildRoleScopeSql(session) {
+  if (isBoss(session.role)) {
+    return { clause: '', params: [] };
+  }
+  if (session.role === 'manager') {
+    const me = String(session.username || '').toLowerCase();
+    return {
+      clause: ` AND (
+        ((routing_manager IS NULL OR routing_manager = '') AND COALESCE(conflict_flag, 0) = 0 AND COALESCE(conflict_status, 'none') != 'pending')
+        OR lower(COALESCE(routing_manager, '')) = ?
+        OR EXISTS (
+          SELECT 1 FROM json_each(
+            CASE WHEN json_valid(conflict_managers_json) THEN conflict_managers_json ELSE '[]' END
+          )
+          WHERE lower(CAST(value AS TEXT)) = ?
+        )
+      )`,
+      params: [me, me],
+    };
+  }
+  // operator (read-only): public unassigned & non-conflicted messages only
+  return {
+    clause: ` AND (routing_manager IS NULL OR routing_manager = '')
+      AND COALESCE(conflict_flag, 0) = 0
+      AND COALESCE(conflict_status, 'none') != 'pending'`,
+    params: [],
+  };
+}
+
 async function routeHistory(method, pathname, req, res, url) {
   if (!pathname.startsWith('/api/history')) return false;
-  await requireSession(req);
+  const session = await requireSession(req);
   const historyDb = getHistoryDb();
+  const scope = buildRoleScopeSql(session);
 
   if (method === 'GET' && pathname === '/api/history/channels') {
     const guildId = String(url.searchParams.get('guildId') || '');
@@ -35,8 +66,8 @@ async function routeHistory(method, pathname, req, res, url) {
     for (const id of server.channelIds) channels.set(id, { id, type: '频道' });
     for (const id of server.threadIds) channels.set(id, { id, type: 'Thread' });
     const archived = historyDb
-      .prepare('SELECT DISTINCT channel_id, parent_id FROM received_messages WHERE guild_id = ? ORDER BY channel_id')
-      .all(guildId);
+      .prepare(`SELECT DISTINCT channel_id, parent_id FROM received_messages WHERE guild_id = ?${scope.clause} ORDER BY channel_id`)
+      .all(guildId, ...scope.params);
     for (const row of archived) {
       if (!channels.has(row.channel_id)) {
         channels.set(row.channel_id, { id: row.channel_id, type: row.parent_id ? 'Thread' : '频道' });
@@ -60,12 +91,23 @@ async function routeHistory(method, pathname, req, res, url) {
       ? (() => {
         const [timestamp, messageId] = decodeHistoryCursor(before);
         return historyDb
-          .prepare('SELECT * FROM received_messages WHERE guild_id = ? AND channel_id = ? AND (created_at < ? OR (created_at = ? AND message_id < ?)) ORDER BY created_at DESC, message_id DESC LIMIT 100')
-          .all(guildId, channelId, timestamp, timestamp, messageId);
+          .prepare(
+            `SELECT * FROM received_messages
+             WHERE guild_id = ? AND channel_id = ?${scope.clause}
+               AND (created_at < ? OR (created_at = ? AND message_id < ?))
+             ORDER BY created_at DESC, message_id DESC LIMIT 100`,
+          )
+          .all(guildId, channelId, ...scope.params, timestamp, timestamp, messageId);
       })()
       : historyDb
-        .prepare('SELECT * FROM received_messages WHERE guild_id = ? AND channel_id = ? ORDER BY created_at DESC, message_id DESC LIMIT 100')
-        .all(guildId, channelId);
+        .prepare(
+          `SELECT * FROM received_messages
+           WHERE guild_id = ? AND channel_id = ?${scope.clause}
+           ORDER BY created_at DESC, message_id DESC LIMIT 100`,
+        )
+        .all(guildId, channelId, ...scope.params);
+
+    const isOperator = !isBoss(session.role) && session.role !== 'manager';
     const safeMessages = rows.map((m) => ({
       id: m.message_id,
       content: m.content || '',
@@ -78,7 +120,7 @@ async function routeHistory(method, pathname, req, res, url) {
       },
       displayName: m.display_name || m.global_name || m.username || '未知用户',
       serverNickname: m.server_nickname || null,
-      volunteerName: m.volunteer_name || null,
+      volunteerName: isOperator ? null : (m.volunteer_name || null),
       channelId: m.channel_id,
       parentId: m.parent_id || null,
       botMentioned: Boolean(m.bot_mentioned),
@@ -86,20 +128,20 @@ async function routeHistory(method, pathname, req, res, url) {
       receiptStatus: m.receipt_status,
       makeStatus: m.make_status,
       makeTargetCount: m.make_target_count,
-      routingManager: m.routing_manager || null,
-      conflictFlag: Boolean(m.conflict_flag),
-      conflictStatus: m.conflict_status || 'none',
-      conflictReason: m.conflict_reason || null,
-      conflictManagers: (() => {
+      routingManager: isOperator ? null : (m.routing_manager || null),
+      conflictFlag: isOperator ? false : Boolean(m.conflict_flag),
+      conflictStatus: isOperator ? 'none' : (m.conflict_status || 'none'),
+      conflictReason: isOperator ? null : (m.conflict_reason || null),
+      conflictManagers: isOperator ? [] : (() => {
         try {
           return JSON.parse(m.conflict_managers_json || '[]');
         } catch {
           return [];
         }
       })(),
-      resolvedBy: m.resolved_by || null,
-      resolvedManager: m.resolved_manager || null,
-      resolvedAt: m.resolved_at || null,
+      resolvedBy: isOperator ? null : (m.resolved_by || null),
+      resolvedManager: isOperator ? null : (m.resolved_manager || null),
+      resolvedAt: isOperator ? null : (m.resolved_at || null),
       attachments: (() => {
         try {
           return JSON.parse(m.attachments_json || '[]');

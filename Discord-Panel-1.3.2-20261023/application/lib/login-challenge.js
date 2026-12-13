@@ -1,25 +1,15 @@
 'use strict';
 /**
- * Challenge-response login (PAKE-lite).
- *
- * The password NEVER leaves the browser:
- *   verifier = PBKDF2(password, salt, 250000)   // computed client-side
- *   proof    = HMAC-SHA256(verifier, challenge) // computed client-side
- *
- * Server stores only (salt, verifier). A captured proof is single-use
- * (server-issued random challenge) and cannot be replayed.
- *
- * Offline brute-force of a captured transcript costs the same as attacking
- * the stored verifier — not worse. Active MITM still requires TLS; this
- * only removes plaintext passwords from the wire.
+ * Challenge-response login (PAKE-lite) with bounded FIFO challenge pool.
  */
 const crypto = require('node:crypto');
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const MAX_CHALLENGES = 10000;
 const VERIFIER_BYTES = 32;
 const PBKDF2_ITERATIONS = 250000;
 
-// challengeId -> { username, challenge, expiresAt }
+// challengeId -> { usernameLower, challenge, expiresAt }
 const challenges = new Map();
 
 function generateSalt() {
@@ -34,44 +24,59 @@ function proofFor(verifier, challenge) {
   return crypto.createHmac('sha256', verifier).update(challenge).digest();
 }
 
+function pruneChallenges(now = Date.now()) {
+  for (const [k, v] of challenges) {
+    if (v.expiresAt < now) challenges.delete(k);
+  }
+  while (challenges.size >= MAX_CHALLENGES) {
+    const oldestKey = challenges.keys().next().value;
+    if (oldestKey === undefined) break;
+    challenges.delete(oldestKey);
+  }
+}
+
 function createChallenge(username) {
+  const now = Date.now();
+  if (challenges.size >= 2000) {
+    pruneChallenges(now);
+  }
+  if (challenges.size >= MAX_CHALLENGES) {
+    const oldestKey = challenges.keys().next().value;
+    if (oldestKey !== undefined) challenges.delete(oldestKey);
+  }
   const id = crypto.randomBytes(24).toString('base64url');
   const challenge = crypto.randomBytes(32);
+  const expiresAt = now + CHALLENGE_TTL_MS;
   challenges.set(id, {
-    username: String(username || ''),
+    usernameLower: String(username || '').trim().toLowerCase(),
     challenge,
-    expiresAt: Date.now() + CHALLENGE_TTL_MS,
+    expiresAt,
   });
-  // opportunistic GC
-  if (challenges.size > 5000) {
-    const now = Date.now();
-    for (const [k, v] of challenges) if (v.expiresAt < now) challenges.delete(k);
-  }
-  return { id, challenge, expiresAt: challenges.get(id).expiresAt };
+  return { id, challenge, expiresAt };
 }
 
 function takeChallenge(id) {
-  const row = challenges.get(String(id || ''));
+  const key = String(id || '');
+  const row = challenges.get(key);
   if (!row) return null;
-  challenges.delete(String(id)); // single-use
+  challenges.delete(key); // single-use
   if (row.expiresAt < Date.now()) return null;
   return row;
 }
 
-/**
- * Verify a login proof against a stored verifier.
- * Returns true if HMAC(verifier, challenge) matches.
- */
 function verifyProof({ proofBase64, challengeId, expectedUsername, verifier }) {
   const row = takeChallenge(challengeId);
   if (!row) return { ok: false, reason: 'challenge_invalid' };
-  if (expectedUsername && row.username !== String(expectedUsername)) {
+  if (expectedUsername && row.usernameLower !== String(expectedUsername).trim().toLowerCase()) {
     return { ok: false, reason: 'challenge_user_mismatch' };
   }
-  if (!verifier || !Buffer.isBuffer(verifier) && typeof verifier !== 'string') {
+  if (!verifier || (!Buffer.isBuffer(verifier) && typeof verifier !== 'string')) {
     return { ok: false, reason: 'no_verifier' };
   }
   const verifierBuf = Buffer.isBuffer(verifier) ? verifier : Buffer.from(String(verifier), 'base64url');
+  if (verifierBuf.length !== VERIFIER_BYTES) {
+    return { ok: false, reason: 'no_verifier' };
+  }
   const expected = proofFor(verifierBuf, row.challenge);
   const supplied = Buffer.from(String(proofBase64 || ''), 'base64url');
   if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
@@ -88,8 +93,24 @@ function verifierFromB64(s) {
   return Buffer.from(String(s || ''), 'base64url');
 }
 
+function validateLoginMaterial(loginSalt, loginVerifier) {
+  if (typeof loginSalt !== 'string' || typeof loginVerifier !== 'string' || !loginSalt || !loginVerifier) {
+    return { ok: false, error: '缺少登录证明材料' };
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(loginSalt) || !/^[A-Za-z0-9_-]+$/.test(loginVerifier)) {
+    return { ok: false, error: '登录证明材料格式无效' };
+  }
+  const saltBuf = Buffer.from(loginSalt, 'base64url');
+  const verifierBuf = Buffer.from(loginVerifier, 'base64url');
+  if (saltBuf.length < 16 || saltBuf.length > 64 || verifierBuf.length !== VERIFIER_BYTES) {
+    return { ok: false, error: '登录证明材料格式无效' };
+  }
+  return { ok: true, saltBuf, verifierBuf };
+}
+
 module.exports = {
   CHALLENGE_TTL_MS,
+  MAX_CHALLENGES,
   VERIFIER_BYTES,
   PBKDF2_ITERATIONS,
   generateSalt,
@@ -100,4 +121,5 @@ module.exports = {
   verifyProof,
   verifierToB64,
   verifierFromB64,
+  validateLoginMaterial,
 };

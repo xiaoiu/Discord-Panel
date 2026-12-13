@@ -17,9 +17,9 @@
               </div>
             </div>
             <form id="password-form" class="form-grid single compact">
-              <label>当前密码<input type="password" id="current-password" autocomplete="current-password" required></label>
-              <label>新密码（至少 12 位）<input type="password" id="new-password" autocomplete="new-password" minlength="12" required></label>
-              <label>再次输入新密码<input type="password" id="confirm-password" autocomplete="new-password" minlength="12" required></label>
+              <label>当前密码<input type="password" id="current-password" autocomplete="current-password" maxlength="128" required></label>
+              <label>新密码（至少 12 位）<input type="password" id="new-password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+              <label>再次输入新密码<input type="password" id="confirm-password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
               <div class="form-actions"><button class="button primary" type="submit">更新密码</button></div>
             </form>
           </article>
@@ -59,7 +59,7 @@
           <div id="user-list" class="user-list"></div>
           <form id="add-user-form" class="form-grid compact user-create">
             <label>用户名<input id="new-username" autocomplete="off" minlength="2" maxlength="64" required></label>
-            <label>临时密码（至少 12 位）<input id="new-user-password" type="password" autocomplete="new-password" minlength="12" required></label>
+            <label>临时密码（至少 12 位）<input id="new-user-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
             <label>角色
               <select id="new-user-role">
                 <option value="operator">协作者（只读）</option>
@@ -88,4 +88,4 @@
         </article>
       </section>
 
-<dialog id="root-bootstrap-dialog" class="cue-dialog"><div class="dialog-heading"><p class="eyebrow">ROOT ADMIN</p><h2>领取一次性 Root 凭据</h2><p class="muted">请使用初始管理员密码验证。凭据只显示一次，请立即复制到密码管理器。</p></div><form id="root-bootstrap-form" class="dialog-form"><label>初始管理员密码<input id="root-bootstrap-password" type="password" autocomplete="current-password" required></label><div id="root-bootstrap-error" class="form-error" role="alert"></div><div class="dialog-actions"><button id="root-bootstrap-submit" class="button primary" type="submit">验证并显示</button><button class="button subtle" type="button" data-close-dialog>取消</button></div></form><div id="root-bootstrap-result" hidden><label>用户名<div id="root-bootstrap-username-value" class="masked-value"></div></label><label class="bootstrap-password-label">一次性密码<div id="root-bootstrap-password-value" class="masked-value bootstrap-password"></div></label><div class="dialog-actions"><button id="root-bootstrap-copy" class="button primary" type="button">复制密码</button><button id="root-bootstrap-close" class="button subtle" type="button">完成并关闭</button></div></div></dialog>
+<dialog id="root-bootstrap-dialog" class="cue-dialog"><div class="dialog-heading"><p class="eyebrow">ROOT ADMIN</p><h2>领取一次性 Root 凭据</h2><p class="muted">请使用初始管理员密码验证。凭据只显示一次，请立即复制到密码管理器。</p></div><form id="root-bootstrap-form" class="dialog-form"><label>初始管理员密码<input id="root-bootstrap-password" type="password" autocomplete="current-password" maxlength="128" required></label><div id="root-bootstrap-error" class="form-error" role="alert"></div><div class="dialog-actions"><button id="root-bootstrap-submit" class="button primary" type="submit">验证并显示</button><button class="button subtle" type="button" data-close-dialog>取消</button></div></form><div id="root-bootstrap-result" hidden><label>用户名<div id="root-bootstrap-username-value" class="masked-value"></div></label><label class="bootstrap-password-label">一次性密码<div id="root-bootstrap-password-value" class="masked-value bootstrap-password"></div></label><div class="dialog-actions"><button id="root-bootstrap-copy" class="button primary" type="button">复制密码</button><button id="root-bootstrap-close" class="button subtle" type="button">完成并关闭</button></div></div></dialog>

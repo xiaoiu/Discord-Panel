@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const { Client, Events, GatewayIntentBits } = require('discord.js');
 
 const {
+  SNOWFLAKE,
   panelConfigPath,
   historyDbPath,
   loadConfig,
@@ -21,12 +22,12 @@ if (!token) {
   console.error('[startup] DISCORD_TOKEN is missing');
   process.exit(1);
 }
-if (!fallbackGuildId) {
-  console.error('[startup] DISCORD_GUILD_ID is missing');
+if (!fallbackGuildId || !SNOWFLAKE.test(fallbackGuildId)) {
+  console.error('[startup] DISCORD_GUILD_ID is missing or not a valid Discord Snowflake');
   process.exit(1);
 }
-if (!fallbackChannelId) {
-  console.error('[startup] DISCORD_TEST_CHANNEL_ID is missing');
+if (!fallbackChannelId || !SNOWFLAKE.test(fallbackChannelId)) {
+  console.error('[startup] DISCORD_TEST_CHANNEL_ID is missing or not a valid Discord Snowflake');
   process.exit(1);
 }
 

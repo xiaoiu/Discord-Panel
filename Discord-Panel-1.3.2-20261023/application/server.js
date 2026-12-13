@@ -9,12 +9,10 @@ const { HttpError, json, secureHeaders } = require('./lib/http-util');
 const {
   initializeHistoryDb,
   readUsers,
-  writeUsers,
   writeConfig,
   defaultConfig,
   needsSetup,
 } = require('./lib/store');
-const { ensureInitialAdminIdentity } = require('./admin-identity');
 
 const { routeSetup } = require('./routes/setup');
 const { routeAuth } = require('./routes/auth');
@@ -25,32 +23,44 @@ const { routeStatus } = require('./routes/status');
 const { routeAudit } = require('./routes/audit');
 const { routeRouting } = require('./routes/routing');
 const { serveStatic, redirectSetup } = require('./routes/static');
-const { ensureRoutingKey } = require('./lib/volunteer-routing');
+const { ensureRoutingKey } = require('./lib/routing-core');
+
+const SETUP_ALLOWED_ASSETS = new Set([
+  '/setup.html',
+  '/setup.js',
+  '/login-crypto.js',
+  '/i18n.js',
+  '/theme-init.js',
+  '/style.css',
+  '/discord-symbol.png',
+]);
 
 async function route(req, res) {
-  secureHeaders(res, req);
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  secureHeaders(res);
+  // SEC-28: Parse against a constant internal base URL so untrusted `Host` headers can never throw ERR_INVALID_URL
+  let url;
+  try {
+    url = new URL(req.url || '/', 'http://localhost');
+  } catch {
+    throw new HttpError(400, '请求格式无效');
+  }
   const method = req.method || 'GET';
   const pathname = url.pathname;
 
   const usersSnapshot = await readUsers();
   const setupRequired = needsSetup(usersSnapshot);
 
-  // Setup wizard assets and API are always available; business pages redirect until setup finishes.
   if (await routeSetup(method, pathname, req, res, setupRequired)) return;
 
-  if (setupRequired && method === 'GET') {
-    const isAsset = pathname === '/setup.html'
-      || pathname === '/setup.js'
-      || pathname === '/i18n.js'
-      || pathname === '/theme-init.js'
-      || pathname === '/style.css'
-      || pathname === '/discord-symbol.png';
-    if (!isAsset) {
+  if (setupRequired) {
+    if (method === 'GET' && !SETUP_ALLOWED_ASSETS.has(pathname)) {
       if (pathname === '/' || pathname === '/index.html' || pathname.endsWith('.html')) {
         redirectSetup(res);
         return;
       }
+    }
+    if (pathname.startsWith('/api/')) {
+      throw new HttpError(503, '面板尚未完成初始化，请先完成开始向导');
     }
   }
 
@@ -64,7 +74,6 @@ async function route(req, res) {
   if (await routeRouting(method, pathname, req, res)) return;
   if (await routeStatus(method, pathname, req, res)) return;
 
-  if (pathname.startsWith('/api/')) throw new HttpError(404, '未找到');
   throw new HttpError(404, '未找到');
 }
 
@@ -72,11 +81,12 @@ async function main() {
   await fsp.mkdir(PRIVATE_DIR, { recursive: true, mode: 0o750 });
   await fsp.mkdir(SHARED_DIR, { recursive: true, mode: 0o750 });
 
-  // accounts.sqlite: users + password history + audit log + root credential
   const accounts = require('./lib/accounts-db');
   accounts.openAccountsDb();
   const migrated = accounts.migrateFromJson();
   if (migrated) console.info(`[panel] Migrated ${migrated} user(s) from panel-users.json`);
+  accounts.ensureInitialAdminIdentityInDb();
+
   const security = require('./lib/security');
   security.ensureServerEccKey();
   ensureRoutingKey();
@@ -93,11 +103,6 @@ async function main() {
     await writeConfig(defaultConfig());
   }
 
-  const userData = await readUsers();
-  if (!userData.users) userData.users = [];
-  const identityMigration = ensureInitialAdminIdentity(userData);
-  if (identityMigration.changed) await writeUsers(userData);
-
   const server = http.createServer((req, res) => {
     route(req, res).catch((err) => {
       if (res.headersSent) {
@@ -105,12 +110,25 @@ async function main() {
         return;
       }
       const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) {
+        console.error('[panel] Unhandled request error', {
+          method: req.method || 'GET',
+          code: err?.code || null,
+          name: err?.name || 'Error',
+          message: String(err?.message || 'unknown').replace(/https?:\/\/\S+/gi, '[redacted]').slice(0, 160),
+        });
+      }
       json(res, status, { error: status === 500 ? '服务器暂时无法处理请求' : err.message });
     });
   });
 
+  // SEC-28: Enforce HTTP header & request timeouts against Slowloris / hanging sockets
+  server.headersTimeout = 15000;
+  server.requestTimeout = 30000;
+  server.keepAliveTimeout = 5000;
+
   server.listen(PORT, HOST, () => {
-    console.info(`[panel] Listening on ${HOST}:${PORT} (plain HTTP upstream; terminate TLS at a reverse proxy)`);
+    console.info(`[panel] Listening on ${HOST}:${PORT}; TLS is not configured`);
   });
 
   const close = () => server.close(() => process.exit(0));

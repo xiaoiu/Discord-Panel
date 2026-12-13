@@ -24,60 +24,96 @@ function notifyThemeChange(dark) {
     title: dark ? '已切换到深色模式' : '已切换到浅色模式',
   });
 }
-let themeMorphTimer = null;
-let themeMetaTimer = null;
-let themeVeilNode = null;
-function ensureThemeVeil() {
-  if (themeVeilNode) return themeVeilNode;
-  themeVeilNode = document.createElement('div');
-  themeVeilNode.className = 'theme-luminescence';
-  themeVeilNode.setAttribute('aria-hidden', 'true');
-  document.body.append(themeVeilNode);
-  return themeVeilNode;
-}
-function transitionToTheme(next, { button = null, persistSession = false, notify = true } = {}) {
+let themeTransitionBusy = false;
+let pendingSystemTheme = null;
+const THEME_TRANSITION_MS = 560;
+const themeTransitionPoint = (button) => {
+  const rect = button?.getBoundingClientRect?.();
+  const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+  const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+  const radius = Math.ceil(Math.max(
+    Math.hypot(x, y), Math.hypot(window.innerWidth - x, y),
+    Math.hypot(x, window.innerHeight - y), Math.hypot(window.innerWidth - x, window.innerHeight - y),
+  ));
+  return { x, y, radius };
+};
+const setThemeTransitionVars = ({ x, y, radius }, color) => {
   const root = document.documentElement;
+  root.style.setProperty('--theme-transition-x', `${x}px`);
+  root.style.setProperty('--theme-transition-y', `${y}px`);
+  root.style.setProperty('--theme-transition-radius', `${radius}px`);
+  root.style.setProperty('--theme-transition-color', color);
+};
+const transitionToTheme = (next, { button = null, persistSession = false, notify = true } = {}) => {
+  if (themeTransitionBusy) return false;
   const dark = next === 'dark';
+  themeTransitionBusy = true;
+  let active = true;
+  let timer = null;
+  let reveal = null;
+  let viewTransition = null;
   if (persistSession) {
-    try { sessionStorage.setItem(SESSION_THEME_KEY, dark ? 'dark' : 'light'); } catch { /* ignore */ }
+    try { sessionStorage.setItem(SESSION_THEME_KEY, next); } catch { /* ignore */ }
   }
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    applyTheme(next, persistSession);
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    clearTimeout(timer);
+    // For the fallback, retain the old UI until the expanding cover fills the viewport.
+    // This also ensures a failed or skipped View Transition still applies the change.
+    if (document.documentElement.dataset.theme !== next) applyTheme(next, false);
+    reveal?.remove();
+    themeTransitionBusy = false;
     if (notify) notifyThemeChange(dark);
-    return;
+    if (pendingSystemTheme !== null) {
+      const pending = pendingSystemTheme;
+      pendingSystemTheme = null;
+      if (document.documentElement.dataset.theme !== pending) {
+        transitionToTheme(pending, { notify: true });
+      }
+    }
+  };
+  const reduced = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) {
+    finish();
+    return true;
   }
-  root.classList.add('theme-morph');
-  void root.offsetHeight;
-  root.dataset.theme = next;
-  if (button) {
-    button.classList.remove('theme-spin-dark', 'theme-spin-light');
-    void button.offsetWidth;
-    button.classList.add(dark ? 'theme-spin-dark' : 'theme-spin-light');
+  setThemeTransitionVars(themeTransitionPoint(button), dark ? '#111827' : '#f8fafc');
+  const runFallback = () => {
+    reveal = document.createElement('div');
+    reveal.className = 'theme-transition-reveal';
+    reveal.setAttribute('aria-hidden', 'true');
+    document.body.append(reveal);
+    reveal.addEventListener('animationend', finish, { once: true });
+    reveal.addEventListener('animationcancel', finish, { once: true });
+  };
+  if (typeof document.startViewTransition === 'function') {
+    try {
+      viewTransition = document.startViewTransition(() => {
+        if (active) applyTheme(next, false);
+      });
+      viewTransition.finished.then(finish, finish);
+    } catch {
+      runFallback();
+    }
+  } else {
+    runFallback();
   }
-  const veil = ensureThemeVeil();
-  veil.classList.remove('sweeping', 'to-light');
-  if (!dark) veil.classList.add('to-light');
-  void veil.offsetWidth;
-  veil.classList.add('sweeping');
-
-  if (notify) {
-    requestAnimationFrame(() => notifyThemeChange(dark));
-  }
-
-  clearTimeout(themeMorphTimer);
-  clearTimeout(themeMetaTimer);
-  themeMorphTimer = setTimeout(() => {
-    root.classList.remove('theme-morph');
-    veil.classList.remove('sweeping');
-    if (button) button.classList.remove('theme-spin-dark', 'theme-spin-light');
-  }, 540);
-  themeMetaTimer = setTimeout(() => syncThemeMeta(dark, false), 520);
-}
-function toggleThemeFrom(button) {
-  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  transitionToTheme(next, { button, persistSession: true, notify: true });
-}
-document.querySelectorAll('[data-theme-toggle]').forEach((button) => button.addEventListener('click', () => toggleThemeFrom(button)));
+  // Avoid a stuck lock if an animation is cancelled or the browser omits its event.
+  timer = setTimeout(() => {
+    viewTransition?.skipTransition?.();
+    finish();
+  }, THEME_TRANSITION_MS + 2000);
+  return true;
+};
+document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
+button.addEventListener('click', () => {
+if (themeTransitionBusy) return;
+const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+transitionToTheme(next, { button, persistSession: true, notify: true });
+});
+});
 syncThemeMeta(document.documentElement.dataset.theme === 'dark');
 function syncRoutingTemplateHref() {
   const link = document.getElementById('download-routing-template');
@@ -95,8 +131,10 @@ const systemDarkQuery = typeof window.matchMedia === 'function' ? window.matchMe
 systemDarkQuery?.addEventListener?.('change', (event) => {
   try { sessionStorage.removeItem(SESSION_THEME_KEY); } catch { /* ignore */ }
   const next = event.matches ? 'dark' : 'light';
-  if (document.documentElement.dataset.theme !== next) {
-    transitionToTheme(next, { button: null, persistSession: false, notify: true });
+  if (themeTransitionBusy) {
+    pendingSystemTheme = next;
+  } else if (document.documentElement.dataset.theme !== next) {
+    transitionToTheme(next, { notify: true });
   } else {
     notifyThemeChange(event.matches);
   }
@@ -226,9 +264,35 @@ function showToast(message, options = false) {
 function showLogin() {
   currentUser = null;
   csrfToken = '';
+  configData = null;
+  historyMessages = [];
+  historyBefore = null;
+  historyHasMore = false;
+  auditEvents = [];
+  auditBeforeId = null;
+  auditHasMore = false;
+  routingData = null;
+  for (const sel of ['#history-list', '#audit-list', '#user-list', '#routing-list', '#conflict-message-list', '#pw-history-list']) {
+    $(sel)?.replaceChildren();
+  }
+  for (const sel of ['#login-password', '#current-password', '#new-password', '#confirm-password', '#new-user-password', '#root-bootstrap-password']) {
+    const el = $(sel);
+    if (el) el.value = '';
+  }
+  for (const sel of ['#root-bootstrap-password-value', '#root-bootstrap-username-value']) {
+    const el = $(sel);
+    if (el) el.textContent = '';
+  }
+  const rootBootstrapResult = $('#root-bootstrap-result');
+  if (rootBootstrapResult) rootBootstrapResult.hidden = true;
+  const rootBootstrapForm = $('#root-bootstrap-form');
+  if (rootBootstrapForm) rootBootstrapForm.hidden = false;
+  const rootBootstrapError = $('#root-bootstrap-error');
+  if (rootBootstrapError) rootBootstrapError.textContent = '';
+  const rootBootstrapDialog = $('#root-bootstrap-dialog');
+  if (rootBootstrapDialog?.open) rootBootstrapDialog.close();
   appShell.hidden = true;
   loginScreen.hidden = false;
-  $('#login-password').value = '';
 }
 function canManageOperations() { return ['root', 'admin', 'manager'].includes(currentUser?.role); }
 function canManageAccounts() { return ['root', 'admin'].includes(currentUser?.role); }
@@ -288,13 +352,14 @@ function showApp() {
   }
 }
 async function api(path, options = {}) {
-  const method = (options.method || 'GET').toUpperCase();
-  const headers = new Headers(options.headers || {});
-  if (options.body !== undefined) headers.set('Content-Type', 'application/json');
+  const { allow401 = false, ...fetchOpts } = options;
+  const method = (fetchOpts.method || 'GET').toUpperCase();
+  const headers = new Headers(fetchOpts.headers || {});
+  if (fetchOpts.body !== undefined) headers.set('Content-Type', 'application/json');
   if (method !== 'GET' && method !== 'HEAD' && csrfToken) headers.set('X-CSRF-Token', csrfToken);
-  const response = await fetch(path, { ...options, method, headers, credentials: 'same-origin', cache: 'no-store' });
+  const response = await fetch(path, { ...fetchOpts, method, headers, credentials: 'same-origin', cache: 'no-store' });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401 && path !== '/api/login') {
+  if (response.status === 401 && path !== '/api/login' && !allow401) {
     showLogin();
     throw new Error('登录已过期，请重新登录');
   }
@@ -572,6 +637,7 @@ $('#root-bootstrap-form')?.addEventListener('submit', async (event) => {
     const data = await api('/api/root-bootstrap/reveal', {
       method: 'POST',
       body: JSON.stringify(body),
+      allow401: true,
     });
     $('#root-bootstrap-password').value = '';
     $('#root-bootstrap-username-value').textContent = data.username;
@@ -593,6 +659,8 @@ $('#root-bootstrap-copy')?.addEventListener('click', async () => {
 });
 $('#root-bootstrap-close')?.addEventListener('click', () => {
   $('#root-bootstrap-password-value').textContent = '';
+  $('#root-bootstrap-username-value').textContent = '';
+  if ($('#root-bootstrap-password')) $('#root-bootstrap-password').value = '';
   $('#root-bootstrap-result').hidden = true;
   $('#root-bootstrap-form').hidden = false;
   closeDialog($('#root-bootstrap-dialog'));
@@ -619,6 +687,8 @@ document.querySelectorAll('dialog.cue-dialog').forEach((dialog) => dialog.addEve
 document.querySelectorAll('[data-close-dialog]').forEach((button) => button.addEventListener('click', () => closeDialog(button.closest('dialog'))));
 $('#root-bootstrap-dialog')?.addEventListener('close', () => {
   $('#root-bootstrap-password-value').textContent = '';
+  $('#root-bootstrap-username-value').textContent = '';
+  if ($('#root-bootstrap-password')) $('#root-bootstrap-password').value = '';
   $('#root-bootstrap-result').hidden = true;
   $('#root-bootstrap-form').hidden = false;
 });
@@ -954,12 +1024,12 @@ function renderHistory(animate = false) {
     author.textContent = message.author.username && shownName !== message.author.username ? `${localizedName} (@${message.author.username})` : localizedName;
     meta.append(avatar, author);
     if (message.author.bot) { const bot = document.createElement('span'); bot.className = 'message-bot'; bot.textContent = 'BOT'; meta.append(bot); }
-    const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已裁决' };
+    const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已裁决', routing_error: '路由校验异常 · 已拦截', dedicated_target_unavailable: '专属目标未启用 · 已拦截' };
     const stateClass = message.makeStatus === 'sent' || message.makeStatus === 'conflict_resolved'
       ? ' state-sent'
       : message.makeStatus === 'dry_run' || message.makeStatus === 'routing_conflict'
         ? ' state-dry'
-        : (message.makeStatus === 'failed' || message.makeStatus === 'partial_failure')
+        : (message.makeStatus === 'failed' || message.makeStatus === 'partial_failure' || message.makeStatus === 'routing_error' || message.makeStatus === 'dedicated_target_unavailable')
           ? ' state-error'
           : '';
     const makeState = document.createElement('span'); makeState.className = `message-state${stateClass}`; makeState.textContent = makeLabels[message.makeStatus] || message.makeStatus || '已归档'; meta.append(makeState);
@@ -1203,18 +1273,40 @@ $('#password-form')?.addEventListener('submit', async (event) => {
   if (newPassword !== $('#confirm-password').value) { showToast('两次输入的新密码不一致。', true); return; }
   try {
     const currentPassword = $('#current-password').value;
-    const proof = await window.loginCrypto.provePassword(currentUser.username, currentPassword, api);
-    const material = await window.loginCrypto.makeLoginMaterial(newPassword);
-    const body = proof.legacy
-      ? { currentPassword, newPassword }
-      : {
-        challengeId: proof.challengeId,
-        proof: proof.proof,
-        newLoginSalt: material.loginSalt,
-        newLoginVerifier: material.loginVerifier,
-      };
-    await api('/api/change-password', { method: 'POST', body: JSON.stringify(body) });
-    event.target.reset(); showToast('密码已更新。');
+    const [proof, saltsInfo] = await Promise.all([
+      window.loginCrypto.provePassword(currentUser.username, currentPassword, api),
+      api('/api/password-history/salts').catch(() => ({ salts: [], iterations: 250000 })),
+    ]);
+    let result;
+    if (proof.legacy) {
+      result = await api('/api/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+        allow401: true,
+      });
+    } else {
+      const material = await window.loginCrypto.makeLoginMaterial(newPassword);
+      const priorVerifiersCheck = await window.loginCrypto.derivePriorVerifiers(
+        newPassword,
+        saltsInfo.salts || [],
+        saltsInfo.iterations || 250000,
+      );
+      result = await api('/api/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: proof.challengeId,
+          proof: proof.proof,
+          newLoginSalt: material.loginSalt,
+          newLoginVerifier: material.loginVerifier,
+          priorVerifiersCheck,
+        }),
+        allow401: true,
+      });
+    }
+    if (result?.csrf) csrfToken = result.csrf;
+    event.target.reset();
+    loadPasswordHistory();
+    showToast('密码已更新。');
   } catch (e) { showToast(e.message, true); }
 });
 
@@ -1327,9 +1419,14 @@ function renderConflictMessages() {
     const controls = document.createElement('div');
     controls.className = 'conflict-resolve-controls';
     const sel = document.createElement('select');
-    const candidates = (msg.conflictManagers && msg.conflictManagers.length)
+    const bossViewer = Boolean(routingData.isBoss);
+    const viewerLower = String(routingData.viewerUsername || '').toLowerCase();
+    const rawCandidates = (msg.conflictManagers && msg.conflictManagers.length)
       ? msg.conflictManagers
       : (routingData.managers || []).map((m) => m.username);
+    const candidates = (!bossViewer && rawCandidates.length > 1)
+      ? rawCandidates.filter((m) => String(m).toLowerCase() !== viewerLower)
+      : rawCandidates;
     for (const mgr of candidates) {
       const opt = document.createElement('option');
       opt.value = mgr;
@@ -1438,7 +1535,10 @@ function renderRoutingList() {
 
     const col4 = document.createElement('div');
     col4.className = 'routing-row-actions';
-    if (r.conflict) {
+    const bossViewer = Boolean(routingData.isBoss);
+    const viewerLower = String(routingData.viewerUsername || '').toLowerCase();
+    const isOwnRoute = r.managerUsername.toLowerCase() === viewerLower;
+    if (r.conflict && (bossViewer || !isOwnRoute)) {
       const resolveBtn = document.createElement('button');
       resolveBtn.className = 'button secondary';
       resolveBtn.type = 'button';
@@ -1461,22 +1561,24 @@ function renderRoutingList() {
       });
       col4.append(resolveBtn);
     }
-    const delBtn = document.createElement('button');
-    delBtn.className = 'button subtle danger-text';
-    delBtn.type = 'button';
-    delBtn.textContent = '移除';
-    delBtn.addEventListener('click', async () => {
-      delBtn.disabled = true;
-      try {
-        await api(`/api/routing/entries/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
-        showToast('已移除志愿者路由记录。');
-        await loadRouting();
-      } catch (e) {
-        delBtn.disabled = false;
-        showToast(e.message, true);
-      }
-    });
-    col4.append(delBtn);
+    if (bossViewer || isOwnRoute) {
+      const delBtn = document.createElement('button');
+      delBtn.className = 'button subtle danger-text';
+      delBtn.type = 'button';
+      delBtn.textContent = '移除';
+      delBtn.addEventListener('click', async () => {
+        delBtn.disabled = true;
+        try {
+          await api(`/api/routing/entries/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+          showToast('已移除志愿者路由记录。');
+          await loadRouting();
+        } catch (e) {
+          delBtn.disabled = false;
+          showToast(e.message, true);
+        }
+      });
+      col4.append(delBtn);
+    }
 
     row.append(col1, col2, col3, col4);
     frag.append(row);
@@ -1506,6 +1608,7 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
   const file = fileInput?.files?.[0];
   if (!file) { showToast('请先选择 .xlsx 文件。', true); return; }
   if (!file.name.toLowerCase().endsWith('.xlsx')) { showToast('仅支持 .xlsx 格式的 Excel 文件。', true); return; }
+  if (file.size > 8 * 1024 * 1024) { showToast('Excel 文件为空或超过 8 MB 限制', true); return; }
   const btn = $('#routing-import-submit');
   const summary = $('#routing-import-summary');
   if (btn) btn.disabled = true;

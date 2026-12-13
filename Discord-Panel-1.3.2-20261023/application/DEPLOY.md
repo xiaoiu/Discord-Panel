@@ -10,6 +10,7 @@ Internet  →  :80 (Nginx)  →  127.0.0.1:3000 (Node 面板)
 - 面板**只监听本机** `127.0.0.1:3000`，不对公网开 3000
 - 外网通过 **Nginx :80** 访问，无图形界面也可
 - 首次打开 `http://服务器IP/` 自动进入开始向导
+- 默认配置没有 TLS；只适合隔离测试。生产使用前必须先在 Nginx 或前置反向代理配置 HTTPS，再输入真实账号凭据或业务数据。
 
 ## 前置条件
 
@@ -33,6 +34,8 @@ sudo DISCORD_TOKEN=你的Token \
      DISCORD_TEST_CHANNEL_ID=频道ID \
      bash deploy.sh
 ```
+
+脚本会在面板与 Bot 安装目录分别按锁文件运行 `npm ci --omit=dev --ignore-scripts`，不执行依赖安装脚本。应用代码和 `node_modules` 保持 root 所有、服务账户只读；`/var/lib/discord-panel/shared` 使用组共享权限供面板与 Bot 共同写入。面板仅绑定 `127.0.0.1`，所以 `PANEL_TRUST_PROXY=true` 只信任 loopback 对端；本机 Nginx 会用 `$remote_addr` 覆写 `X-Real-IP`。不要把面板端口暴露到公网，也不要将该设置用于可被非本机代理连接的面板服务。
 
 Token 不写进命令行也可以，事后编辑：
 
@@ -68,6 +71,8 @@ sudo nginx -t && sudo systemctl reload nginx
 | `/etc/discord-bot.env` | Discord Token / Guild / Channel |
 | `/etc/nginx/sites-available/discord-panel` | Nginx 反代配置 |
 
+`shared/` 目录设为 `2770`（setgid），其中既有子目录设为 `2770`、普通文件设为 `0660`；两个 systemd 服务使用 `UMask=0007`，让 SQLite 主库及 WAL/SHM 文件可由两个进程共同访问。Bot 服务只能写 `shared/`，不能写应用代码、面板私有目录或 Discord 环境文件。
+
 ## 重跑部署 / 一键卸载
 
 ```bash
@@ -86,5 +91,5 @@ sudo bash /opt/discord-panel/uninstall.sh --purge
 ## 注意
 
 - **不要**把 `PANEL_HOST` 改成 `0.0.0.0`；保持 `127.0.0.1`，只让 Nginx 暴露 80
-- 当前是 HTTP 明文；有域名后可给 Nginx 加 Let's Encrypt（443）
+- Nginx 默认仍是 HTTP 明文；不要在此状态下进行公网生产登录。配置域名证书后，应在 Nginx 加 HTTPS（443）并将 HTTP 重定向到 HTTPS，或由可信前置代理终止 TLS。
 - 卸载默认**保留** `/var/lib/discord-panel`（管理员、配置、消息历史）；要连数据一起删再加 `--purge`

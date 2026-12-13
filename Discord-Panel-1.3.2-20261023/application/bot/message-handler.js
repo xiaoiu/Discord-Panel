@@ -4,7 +4,13 @@ const { resolveName, buildMakePayload, sendReceipt } = require('./identity');
 const { forwardToMake } = require('./make-forward');
 
 const MAX_SEEN_MESSAGE_IDS = 2000;
+const MEMBER_CACHE_TTL_MS = 60 * 1000;
+const MAX_MEMBER_CACHE = 1000;
+const MAX_ATTACHMENTS = 20;
+const MAX_CONCURRENT_HANDLERS = 8;
+
 const seenMessageIds = new Set();
+const memberCache = new Map();
 
 function isDuplicate(messageId) {
   if (seenMessageIds.has(messageId)) return true;
@@ -15,12 +21,59 @@ function isDuplicate(messageId) {
   return false;
 }
 
+function isThreadChannel(channel) {
+  if (!channel) return false;
+  if (typeof channel.isThread === 'function') return Boolean(channel.isThread());
+  return Boolean(channel.parentId && channel.isTextBased?.());
+}
+
 function isAllowedChannel(server, message) {
   const channelId = message.channelId;
+  if (server.channelIds.includes(channelId) || server.threadIds.includes(channelId)) {
+    return true;
+  }
   const parentId = message.channel?.parentId || null;
-  return server.channelIds.includes(channelId)
-    || server.threadIds.includes(channelId)
-    || Boolean(parentId && server.channelIds.includes(parentId));
+  return Boolean(parentId && isThreadChannel(message.channel) && server.channelIds.includes(parentId));
+}
+
+function sanitizeAttachments(attachmentsCollection) {
+  if (!attachmentsCollection || typeof attachmentsCollection.values !== 'function') return [];
+  const safe = [];
+  for (const a of attachmentsCollection.values()) {
+    if (safe.length >= MAX_ATTACHMENTS) break;
+    try {
+      const parsed = new URL(String(a.url || ''));
+      if (parsed.protocol !== 'https:') continue;
+      safe.push({
+        filename: String(a.name || '附件').slice(0, 200),
+        url: parsed.toString(),
+        contentType: a.contentType ? String(a.contentType).slice(0, 100) : null,
+        size: Number.isFinite(a.size) ? a.size : null,
+      });
+    } catch {
+      /* skip malformed attachment URL */
+    }
+  }
+  return safe;
+}
+
+async function resolveGuildMember(message) {
+  if (message.member && message.member.user) {
+    return message.member;
+  }
+  const cacheKey = `${message.guildId}:${message.author.id}`;
+  const now = Date.now();
+  const hit = memberCache.get(cacheKey);
+  if (hit && hit.expiresAt > now) {
+    return hit.member;
+  }
+  const member = await message.guild.members.fetch(message.author.id);
+  if (memberCache.size >= MAX_MEMBER_CACHE) {
+    const oldest = memberCache.keys().next().value;
+    if (oldest !== undefined) memberCache.delete(oldest);
+  }
+  memberCache.set(cacheKey, { member, expiresAt: now + MEMBER_CACHE_TTL_MS });
+  return member;
 }
 
 function buildInitialRecord({ message, botMentioned, contentForMake, liveConfig }) {
@@ -46,21 +99,16 @@ function buildInitialRecord({ message, botMentioned, contentForMake, liveConfig 
     displayName: firstName,
     volunteerName: firstName,
     nameSource: firstNameSource,
-    content: String(message.content ?? ''),
+    content: String(message.content ?? '').slice(0, 8000),
     botMentioned,
-    contentForMake,
+    contentForMake: contentForMake ? contentForMake.slice(0, 8000) : null,
     processingStatus: authorBot ? 'archived' : 'processing',
     receiptStatus: authorBot ? 'not_applicable' : 'pending',
     makeStatus: authorBot ? 'bot_message' : botMentioned ? 'pending' : 'not_mentioned',
     makeTargetCount: authorBot
       ? 0
       : liveConfig.webhookTargets.filter((target) => target.enabled && target.url).length,
-    attachments: [...message.attachments.values()].map((a) => ({
-      filename: a.name || '附件',
-      url: a.url,
-      contentType: a.contentType || null,
-      size: a.size || null,
-    })),
+    attachments: sanitizeAttachments(message.attachments),
     processedAt: null,
     routingManager: null,
     conflictFlag: false,
@@ -70,8 +118,31 @@ function buildInitialRecord({ message, botMentioned, contentForMake, liveConfig 
   };
 }
 
+function createConcurrencyLimiter(max) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= max || !queue.length) return;
+    active += 1;
+    const { fn, resolve, reject } = queue.shift();
+    Promise.resolve()
+      .then(fn)
+      .then(resolve, reject)
+      .finally(() => {
+        active -= 1;
+        next();
+      });
+  };
+  return (fn) => new Promise((resolve, reject) => {
+    queue.push({ fn, resolve, reject });
+    next();
+  });
+}
+
 function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, lookupRouting = null }) {
-  return async function handleMessage(message) {
+  const limitConcurrency = createConcurrencyLimiter(MAX_CONCURRENT_HANDLERS);
+
+  async function processMessage(message) {
     if (!message.inGuild()) return;
 
     const liveConfig = getLiveConfig();
@@ -94,21 +165,24 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       contentForMake,
       liveConfig,
     });
-    persistHistory(historyRecord);
+
+    // SEC-23: Abort outbound actions if local archive persistence fails
+    if (!persistHistory(historyRecord)) {
+      console.error('[archive] Aborting message handling because initial DB write failed', {
+        messageId: message.id,
+      });
+      return;
+    }
 
     if (authorBot) {
       historyRecord.processedAt = new Date().toISOString();
       persistHistory(historyRecord);
-      console.info('[archive] Stored bot message without receipt or Make forwarding', {
-        messageId: message.id,
-        channelId: message.channelId,
-      });
       return;
     }
 
     let member;
     try {
-      member = await message.guild.members.fetch({ user: message.author.id, force: true });
+      member = await resolveGuildMember(message);
     } catch (error) {
       historyRecord.processingStatus = 'member_lookup_failed';
       historyRecord.receiptStatus = 'not_sent';
@@ -132,10 +206,22 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
     historyRecord.receiptStatus = await sendReceipt(message, names, message.channelId);
     historyRecord.processingStatus = 'processed';
 
-    // Check encrypted volunteer routing table for conflict or dedicated manager routing
     const routing = typeof lookupRouting === 'function'
       ? lookupRouting(message.author.id)
-      : { status: 'unmatched', routes: [], managers: [], conflictReason: null };
+      : { status: 'error', reason: 'ROUTING_LOOKUP_UNAVAILABLE', routes: [], managers: [], conflictReason: null };
+
+    // SEC-02: Fail-Closed when routing key or encrypted row cannot be read/verified
+    if (!routing || routing.status === 'error') {
+      historyRecord.makeTargetCount = 0;
+      historyRecord.makeStatus = 'routing_error';
+      historyRecord.processedAt = new Date().toISOString();
+      persistHistory(historyRecord);
+      console.error('[routing] Fail-Closed: routing lookup error; outbound Make delivery blocked', {
+        messageId: message.id,
+        reason: routing?.reason || 'UNKNOWN_ROUTING_ERROR',
+      });
+      return;
+    }
 
     if (routing.status === 'conflict') {
       historyRecord.conflictFlag = true;
@@ -143,6 +229,7 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       historyRecord.conflictReason = routing.conflictReason;
       historyRecord.conflictManagers = routing.managers || [];
       historyRecord.routingManager = null;
+      historyRecord.makeTargetCount = 0;
       historyRecord.makeStatus = 'routing_conflict';
       historyRecord.processedAt = new Date().toISOString();
       persistHistory(historyRecord);
@@ -161,27 +248,35 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       historyRecord.makeStatus = 'not_mentioned';
       historyRecord.processedAt = new Date().toISOString();
       persistHistory(historyRecord);
-      console.info('[filter] Bot was not mentioned; skipped Make forwarding', { messageId: message.id });
       return;
     }
     if (!contentForMake) {
       historyRecord.makeStatus = 'empty_after_mention';
       historyRecord.processedAt = new Date().toISOString();
       persistHistory(historyRecord);
-      console.info('[filter] Bot was mentioned but no other text remained; skipped Make forwarding', {
-        messageId: message.id,
-      });
       return;
     }
 
     let targets = liveConfig.webhookTargets.filter((target) => target.enabled && target.url);
+    // SEC-02: Never fall back to broadcasting across all webhooks when a dedicated target is disabled or removed
     if (routing.status === 'matched' && routing.webhookTargetId) {
-      const dedicated = targets.filter((t) => t.id === routing.webhookTargetId);
-      if (dedicated.length) targets = dedicated;
+      targets = targets.filter((t) => t.id === routing.webhookTargetId);
+      if (!targets.length) {
+        historyRecord.makeTargetCount = 0;
+        historyRecord.makeStatus = 'dedicated_target_unavailable';
+        historyRecord.processedAt = new Date().toISOString();
+        persistHistory(historyRecord);
+        console.warn('[routing] Dedicated Make target unavailable; blocked fallback broadcast', {
+          messageId: message.id,
+          webhookTargetId: routing.webhookTargetId,
+        });
+        return;
+      }
     }
     historyRecord.makeTargetCount = targets.length;
 
-    if (currentDryRun()) {
+    const dryRunSnapshot = currentDryRun();
+    if (dryRunSnapshot) {
       historyRecord.makeStatus = 'dry_run';
       historyRecord.processedAt = new Date().toISOString();
       persistHistory(historyRecord);
@@ -191,9 +286,6 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
         guildId: message.guildId,
         channelId: message.channelId,
         messageId: message.id,
-        volunteerName: names.volunteerName,
-        nameSource: names.nameSource,
-        contentLength: contentForMake.length,
       });
       return;
     }
@@ -201,7 +293,6 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       historyRecord.makeStatus = 'no_enabled_targets';
       historyRecord.processedAt = new Date().toISOString();
       persistHistory(historyRecord);
-      console.info('[handler] No enabled Make target; skipped forwarding', { messageId: message.id });
       return;
     }
 
@@ -215,11 +306,14 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       targets,
       payloadToMake,
       messageId: message.id,
+      dryRunSnapshot: false,
     });
     historyRecord.makeStatus = result.makeStatus;
     historyRecord.processedAt = new Date().toISOString();
     persistHistory(historyRecord);
-  };
+  }
+
+  return (message) => limitConcurrency(() => processMessage(message));
 }
 
 module.exports = { createMessageHandler };

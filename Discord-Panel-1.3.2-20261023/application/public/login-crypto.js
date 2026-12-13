@@ -1,14 +1,12 @@
 'use strict';
 /**
- * Browser-side challenge-response login.
- * The password never leaves this machine:
- *   verifier = PBKDF2(password, salt, 250000)
- *   proof    = HMAC-SHA256(verifier, challenge)
- *
- * crypto.subtle is only available in secure contexts (HTTPS / localhost).
- * On plain HTTP the code falls back to a pure-JS SHA-256 / HMAC / PBKDF2.
+ * Browser-side challenge-response login (PAKE-lite).
+ * Enforces CSPRNG (`crypto.getRandomValues`), minimum PBKDF2 iteration floor (250,000),
+ * strict legacy-upgrade gating (`needsUpgrade === true` only), and cross-salt password history proofs.
  */
 (() => {
+  const MIN_ITERATIONS = 250000;
+  const MAX_ITERATIONS = 2000000;
   const enc = new TextEncoder();
 
   function b64urlToBytes(s) {
@@ -26,7 +24,6 @@
     return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
-  // ---------- pure-JS SHA-256 / HMAC / PBKDF2 (HTTP fallback) ----------
   const K = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -141,9 +138,6 @@
     return out.slice(0, dkLen);
   }
 
-  // ---------- backend selection ----------
-  // crypto.subtle is undefined on plain HTTP (insecure context).
-  // When it is missing, use the pure-JS path above — verified byte-identical.
   const subtle = (
     typeof window !== 'undefined'
     && window.isSecureContext
@@ -151,9 +145,20 @@
     && crypto.subtle
   ) ? crypto.subtle : null;
 
-  async function deriveVerifier(password, saltB64, iterations) {
+  function normalizeIterations(iterations) {
+    const iter = Number(iterations || MIN_ITERATIONS);
+    if (!Number.isInteger(iter) || iter < MIN_ITERATIONS || iter > MAX_ITERATIONS) {
+      throw new Error('安全校验失败，请刷新后重试');
+    }
+    return iter;
+  }
+
+  async function deriveVerifier(password, saltB64, iterations = MIN_ITERATIONS) {
     const salt = b64urlToBytes(saltB64);
-    const iter = iterations || 250000;
+    if (salt.length < 16 || salt.length > 64) {
+      throw new Error('登录证明材料格式无效');
+    }
+    const iter = normalizeIterations(iterations);
     if (subtle) {
       try {
         const key = await subtle.importKey(
@@ -166,7 +171,7 @@
         );
         return new Uint8Array(bits);
       } catch {
-        /* fall through to JS path */
+        /* fall through to pure-JS PBKDF2 */
       }
     }
     return pbkdf2Js(enc.encode(password), salt, iter, 32);
@@ -188,13 +193,13 @@
     return hmacSha256(verifierBytes, challenge);
   }
 
+  // SEC-26: Require genuine Web Crypto CSPRNG; never silently fall back to Math.random()
   function randomBytes(n) {
-    const out = new Uint8Array(n);
-    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-      crypto.getRandomValues(out);
-      return out;
+    if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+      throw new Error('当前浏览器缺少加密安全随机数支持');
     }
-    for (let i = 0; i < n; i += 1) out[i] = Math.floor(Math.random() * 256);
+    const out = new Uint8Array(n);
+    crypto.getRandomValues(out);
     return out;
   }
 
@@ -202,16 +207,17 @@
     const ch = await api('/api/auth/challenge', {
       method: 'POST',
       body: JSON.stringify({ username }),
+      allow401: true,
     });
-    // Account migrated from panel-users.json has no verifier yet.
-    // Send the password once so the server can upgrade it, then use proofs.
-    if (!ch.salt || ch.needsUpgrade) {
+    // SEC-06: Only use one-time legacy upgrade when server explicitly flags a genuinely unmigrated scrypt account
+    if (ch.needsUpgrade === true) {
       return api('/api/login', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
+        allow401: true,
       });
     }
-    const salt = ch.salt;
+    const salt = ch.salt || bytesToB64url(randomBytes(16));
     const verifier = await deriveVerifier(password, salt, ch.iterations);
     const proof = await hmacProof(verifier, ch.challenge);
     return api('/api/login', {
@@ -221,29 +227,42 @@
         challengeId: ch.challengeId,
         proof: bytesToB64url(proof),
       }),
+      allow401: true,
     });
   }
 
   async function makeLoginMaterial(password) {
     const salt = randomBytes(16);
-    const verifier = await deriveVerifier(password, bytesToB64url(salt), 250000);
+    const saltB64 = bytesToB64url(salt);
+    const verifier = await deriveVerifier(password, saltB64, MIN_ITERATIONS);
     return {
-      loginSalt: bytesToB64url(salt),
+      loginSalt: saltB64,
       loginVerifier: bytesToB64url(verifier),
-      iterations: 250000,
+      iterations: MIN_ITERATIONS,
     };
+  }
+
+  async function derivePriorVerifiers(password, salts = [], iterations = MIN_ITERATIONS) {
+    const list = Array.isArray(salts) ? salts : [];
+    const out = [];
+    for (const saltB64 of list) {
+      if (typeof saltB64 !== 'string' || !saltB64) continue;
+      const v = await deriveVerifier(password, saltB64, iterations);
+      out.push({ salt: saltB64, verifier: bytesToB64url(v) });
+    }
+    return out;
   }
 
   async function provePassword(username, password, api) {
     const ch = await api('/api/auth/challenge', {
       method: 'POST',
       body: JSON.stringify({ username }),
+      allow401: true,
     });
-    if (!ch.salt || ch.needsUpgrade) {
-      // Migrated account: fall back to legacy password field for this call.
+    if (ch.needsUpgrade === true) {
       return { legacy: true, password };
     }
-    const salt = ch.salt;
+    const salt = ch.salt || bytesToB64url(randomBytes(16));
     const verifier = await deriveVerifier(password, salt, ch.iterations);
     const proof = await hmacProof(verifier, ch.challenge);
     return {
@@ -258,6 +277,7 @@
     hmacProof,
     performLogin,
     makeLoginMaterial,
+    derivePriorVerifiers,
     provePassword,
     bytesToB64url,
     b64urlToBytes,

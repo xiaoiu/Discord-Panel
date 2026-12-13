@@ -1,7 +1,7 @@
 'use strict';
 const { DatabaseSync } = require('node:sqlite');
 const { applyHistorySchema } = require('../history-schema');
-const { lookupUserRouting } = require('../lib/volunteer-routing');
+const { lookupUserRouting, ROUTING_KEY_FILE } = require('../lib/routing-core');
 
 const INSERT_SQL = `INSERT INTO received_messages (
   message_id, guild_id, channel_id, parent_id, created_at, user_id, author_bot, username, global_name,
@@ -52,7 +52,7 @@ function createHistoryStore(dbPath) {
         record.receiptStatus,
         record.makeStatus,
         record.makeTargetCount,
-        JSON.stringify(record.attachments),
+        JSON.stringify(record.attachments || []),
         record.processedAt,
         record.routingManager || null,
         record.conflictFlag ? 1 : 0,
@@ -70,8 +70,9 @@ function createHistoryStore(dbPath) {
     }
   }
 
+  // SEC-02: Bot loads key strictly read-only (allowCreate: false) and fails closed on errors
   function lookupRouting(userId) {
-    return lookupUserRouting(db, userId);
+    return lookupUserRouting(db, userId, ROUTING_KEY_FILE, { allowCreate: false });
   }
 
   return { db, persistHistory, lookupRouting };

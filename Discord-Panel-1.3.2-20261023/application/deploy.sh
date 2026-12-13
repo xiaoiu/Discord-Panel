@@ -48,7 +48,11 @@ usermod -aG discordconfig discordbot
 echo "==> Creating directories"
 mkdir -p "$APP_ROOT" "$BOT_ROOT" "$STATE_DIR/private" "$STATE_DIR/shared"
 chown -R discordpanel:discordconfig "$STATE_DIR"
-chmod 750 "$STATE_DIR" "$STATE_DIR/private" "$STATE_DIR/shared"
+# SEC-15: shared/ is group-writable + setgid so panel and bot can both use the SQLite WAL files
+chmod 750 "$STATE_DIR" "$STATE_DIR/private"
+chmod 2770 "$STATE_DIR/shared"
+find "$STATE_DIR/shared" -type d -exec chmod 2770 {} +
+find "$STATE_DIR/shared" -type f -links 1 -exec chmod 0660 {} +
 
 echo "==> Copying panel application"
 rsync -a --delete \
@@ -61,24 +65,39 @@ rsync -a --delete \
 cp "$APP_SRC/deploy.sh" "$APP_ROOT/deploy.sh" 2>/dev/null || true
 cp "$APP_SRC/uninstall.sh" "$APP_ROOT/uninstall.sh" 2>/dev/null || true
 chmod +x "$APP_ROOT/deploy.sh" "$APP_ROOT/uninstall.sh" 2>/dev/null || true
-chown -R discordpanel:discordconfig "$APP_ROOT"
+# SEC-21: code trees are root-owned and read-only for the service accounts
+chown -R root:discordconfig "$APP_ROOT"
 chmod -R o-rwx "$APP_ROOT"
+chmod -R g-w "$APP_ROOT"
 
 echo "==> Copying bot entry"
 cp "$APP_SRC/bot-index.js" "$BOT_ROOT/index.js"
 cp "$APP_SRC/package.json" "$BOT_ROOT/package.json"
+cp "$APP_SRC/package-lock.json" "$BOT_ROOT/package-lock.json"
 cp "$APP_SRC/history-schema.js" "$BOT_ROOT/history-schema.js"
-rm -rf "$BOT_ROOT/bot"
+rm -rf "$BOT_ROOT/bot" "$BOT_ROOT/lib"
 cp -a "$APP_SRC/bot" "$BOT_ROOT/bot"
-chown -R discordbot:discordbot "$BOT_ROOT"
+# SEC-01: the bot requires lib/paths.js and lib/routing-core.js (no exceljs needed)
+mkdir -p "$BOT_ROOT/lib"
+cp "$APP_SRC/lib/paths.js" "$APP_SRC/lib/routing-core.js" "$BOT_ROOT/lib/"
 
-echo "==> Installing dependencies (bot)"
-cd "$BOT_ROOT"
-if command -v npm >/dev/null 2>&1; then
-  npm install --omit=dev
-else
-  "$NODE_BIN" /usr/lib/node_modules/npm/bin/npm-cli.js install --omit=dev
-fi
+run_npm_ci() {
+  local dir="$1"
+  (
+    cd "$dir"
+    if command -v npm >/dev/null 2>&1; then
+      npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+    else
+      "$NODE_BIN" /usr/lib/node_modules/npm/bin/npm-cli.js ci --omit=dev --ignore-scripts --no-audit --no-fund
+    fi
+  )
+}
+
+echo "==> Installing dependencies (panel + bot)"
+run_npm_ci "$APP_ROOT"
+run_npm_ci "$BOT_ROOT"
+chown -R root:discordbot "$BOT_ROOT"
+chmod -R g-w,o-rwx "$BOT_ROOT"
 
 echo "==> Writing systemd units"
 cat > /etc/systemd/system/discord-panel.service <<EOF
@@ -95,6 +114,7 @@ WorkingDirectory=$APP_ROOT
 Environment=PANEL_STATE_DIR=$STATE_DIR
 Environment=PANEL_HOST=127.0.0.1
 Environment=PANEL_PORT=$PANEL_PORT
+Environment=PANEL_TRUST_PROXY=true
 ExecStart=$NODE_BIN $APP_ROOT/server.js
 Restart=on-failure
 RestartSec=3
@@ -103,7 +123,13 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=$STATE_DIR
-UMask=0027
+UMask=0007
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
@@ -118,11 +144,14 @@ After=network-online.target
 [Service]
 Type=simple
 User=discordbot
-Group=discordbot
+Group=discordconfig
+SupplementaryGroups=discordconfig
 WorkingDirectory=$BOT_ROOT
 EnvironmentFile=-/etc/discord-bot.env
+Environment=PANEL_STATE_DIR=$STATE_DIR
 Environment=DISCORD_PANEL_SHARED_DIR=$STATE_DIR/shared
 Environment=DISCORD_PANEL_PRIVATE_DIR=$STATE_DIR/private
+Environment=PANEL_ROUTING_KEY_FILE=$STATE_DIR/private/volunteer-routing.key
 ExecStart=$NODE_BIN $BOT_ROOT/index.js
 Restart=on-failure
 RestartSec=5
@@ -130,22 +159,47 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=$STATE_DIR $BOT_ROOT
+ReadWritePaths=$STATE_DIR/shared
+UMask=0007
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-if [[ ! -f /etc/discord-bot.env ]]; then
-  cat > /etc/discord-bot.env <<EOF
+reject_newlines() {
+  case "$2" in *$'\n'*|*$'\r'*) echo "$1 must not contain line breaks" >&2; exit 1 ;; esac
+}
+reject_newlines DISCORD_TOKEN "${DISCORD_TOKEN:-}"
+reject_newlines DISCORD_GUILD_ID "${DISCORD_GUILD_ID:-}"
+reject_newlines DISCORD_TEST_CHANNEL_ID "${DISCORD_TEST_CHANNEL_ID:-}"
+
+BOT_ENV_FILE=/etc/discord-bot.env
+if [[ -L "$BOT_ENV_FILE" || ( -e "$BOT_ENV_FILE" && ! -f "$BOT_ENV_FILE" ) ]]; then
+  echo "Refusing non-regular bot environment file: $BOT_ENV_FILE" >&2
+  exit 1
+fi
+if [[ ! -e "$BOT_ENV_FILE" ]]; then
+  # SEC-21: create with umask 077 so the secret is never world-readable, even briefly
+  (
+    umask 077
+    set -o noclobber
+    cat > "$BOT_ENV_FILE" <<EOF
 DISCORD_TOKEN=${DISCORD_TOKEN:-replace-me}
 DISCORD_GUILD_ID=${DISCORD_GUILD_ID:-replace-me}
 DISCORD_TEST_CHANNEL_ID=${DISCORD_TEST_CHANNEL_ID:-replace-me}
 DRY_RUN=true
 EOF
-  chmod 600 /etc/discord-bot.env
+  )
   echo "    wrote /etc/discord-bot.env — fill Discord token / IDs, then: sudo systemctl restart discord-bot"
 fi
+chown root:discordbot "$BOT_ENV_FILE"
+chmod 640 "$BOT_ENV_FILE"
 
 echo "==> Writing Nginx reverse proxy :$PUBLIC_PORT -> 127.0.0.1:$PANEL_PORT"
 cat > /etc/nginx/sites-available/discord-panel <<EOF
@@ -154,15 +208,28 @@ server {
     listen [::]:$PUBLIC_PORT default_server;
     server_name _;
 
+    server_tokens off;
     client_max_body_size 1m;
 
     access_log /var/log/nginx/discord-panel.access.log;
     error_log /var/log/nginx/discord-panel.error.log warn;
 
+    # SEC-13: .xlsx import is sent as base64 JSON (up to 8 MB file -> ~11 MB body)
+    location = /api/routing/import {
+        client_max_body_size 12m;
+        proxy_pass http://127.0.0.1:$PANEL_PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60s;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:$PANEL_PORT;
         proxy_http_version 1.1;
-        proxy_set_header Host \$host;
+        proxy_set_header Host 127.0.0.1;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;

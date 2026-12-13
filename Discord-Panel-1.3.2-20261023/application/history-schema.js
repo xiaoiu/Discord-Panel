@@ -1,8 +1,12 @@
 'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { STATE_DIR, SHARED_DIR, PRIVATE_DIR, DEFAULT_HISTORY_DB_FILE } = require('./lib/paths');
 
-const RECEIVED_MESSAGES_DDL = `PRAGMA busy_timeout=5000;
-PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS received_messages (
+const RECEIVED_MESSAGES_PRELUDE = `PRAGMA busy_timeout=5000;
+PRAGMA journal_mode=WAL;`;
+
+const RECEIVED_MESSAGES_TABLES_DDL = `CREATE TABLE IF NOT EXISTS received_messages (
   message_id TEXT PRIMARY KEY,
   guild_id TEXT NOT NULL,
   channel_id TEXT NOT NULL,
@@ -42,7 +46,7 @@ CREATE TABLE IF NOT EXISTS volunteer_routes (
   user_id_hash TEXT NOT NULL,
   manager_hash TEXT NOT NULL,
   encrypted_payload TEXT NOT NULL,
-  key_version INTEGER NOT NULL DEFAULT 1,
+  key_version INTEGER NOT NULL DEFAULT 2,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -52,6 +56,8 @@ CREATE INDEX IF NOT EXISTS idx_volunteer_routes_user_hash
   ON volunteer_routes(user_id_hash);
 CREATE INDEX IF NOT EXISTS idx_volunteer_routes_manager_hash
   ON volunteer_routes(manager_hash);`;
+
+const RECEIVED_MESSAGES_DDL = `${RECEIVED_MESSAGES_PRELUDE}\n${RECEIVED_MESSAGES_TABLES_DDL}`;
 
 const HISTORY_COLUMNS = [
   'message_id', 'guild_id', 'channel_id', 'parent_id', 'created_at', 'user_id', 'author_bot',
@@ -75,31 +81,101 @@ const ADDITIVE_COLUMNS = [
 ];
 
 function applyHistorySchema(db) {
-  db.exec(RECEIVED_MESSAGES_DDL);
-  const columns = db.prepare('PRAGMA table_info(received_messages)').all().map((column) => column.name);
-  for (const [name, ddl] of ADDITIVE_COLUMNS) {
-    if (!columns.includes(name)) {
-      db.exec(`ALTER TABLE received_messages ADD COLUMN ${name} ${ddl}`);
-      columns.push(name);
+  db.exec(RECEIVED_MESSAGES_PRELUDE);
+  // SEC-15: Wrap DDL + additive column checks inside an immediate transaction to avoid dual-process cold-start race
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(RECEIVED_MESSAGES_TABLES_DDL);
+    const columns = db.prepare('PRAGMA table_info(received_messages)').all().map((column) => column.name);
+    for (const [name, ddl] of ADDITIVE_COLUMNS) {
+      if (!columns.includes(name)) {
+        db.exec(`ALTER TABLE received_messages ADD COLUMN ${name} ${ddl}`);
+        columns.push(name);
+      }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS received_messages_by_conflict ON received_messages(conflict_flag, conflict_status, created_at DESC)');
+    db.exec('COMMIT');
+    return columns;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function resolveRealAncestor(targetPath) {
+  const resolved = path.resolve(targetPath);
+  let current = resolved;
+  const tail = [];
+  while (true) {
+    try {
+      const realBase = fs.realpathSync(current);
+      return tail.length ? path.join(realBase, ...tail.reverse()) : realBase;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return null;
+      try {
+        // A dangling symlink can otherwise look like an in-root missing file.
+        if (fs.lstatSync(current).isSymbolicLink()) return null;
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') return null;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      tail.push(path.basename(current));
+      current = parent;
     }
   }
-  db.exec('CREATE INDEX IF NOT EXISTS received_messages_by_conflict ON received_messages(conflict_flag, conflict_status, created_at DESC)');
-  return columns;
+}
+
+function isAllowedHistoryDbPath(candidatePath, extraRoots = []) {
+  if (!candidatePath || typeof candidatePath !== 'string' || candidatePath.length > 512) return false;
+  if (!/\.(?:sqlite|db)$/i.test(candidatePath)) return false;
+  const realCandidate = resolveRealAncestor(candidatePath);
+  if (!realCandidate) return false;
+  const accountsDbFile = resolveRealAncestor(path.join(PRIVATE_DIR, 'accounts.sqlite'));
+  if (accountsDbFile && realCandidate === accountsDbFile) {
+    return false;
+  }
+  const roots = [
+    STATE_DIR,
+    SHARED_DIR,
+    PRIVATE_DIR,
+    path.dirname(DEFAULT_HISTORY_DB_FILE),
+    ...extraRoots,
+  ].filter(Boolean);
+
+  return roots.some((root) => {
+    const realRoot = resolveRealAncestor(root);
+    return realCandidate === realRoot || realCandidate.startsWith(realRoot + path.sep);
+  });
 }
 
 function resolveHistoryDbFile(options = {}) {
   const sharedDir = options.sharedDir;
-  const fallback = options.fallback
-    || (sharedDir ? require('node:path').join(sharedDir, 'received-messages.sqlite') : '');
-  if (options.settings && typeof options.settings.historyDbFile === 'string' && options.settings.historyDbFile.trim()) {
-    return options.settings.historyDbFile.trim();
+  const requestedFallback = options.fallback
+    || (sharedDir ? path.join(sharedDir, 'received-messages.sqlite') : DEFAULT_HISTORY_DB_FILE);
+  const fallback = path.resolve(requestedFallback);
+  const fallbackRoot = path.dirname(fallback);
+  const fallbackRoots = [sharedDir, fallbackRoot].filter(Boolean);
+  const safeFallback = isAllowedHistoryDbPath(fallback, fallbackRoots)
+    ? fallback
+    : path.resolve(DEFAULT_HISTORY_DB_FILE);
+  if (!isAllowedHistoryDbPath(safeFallback, fallbackRoots)) {
+    throw new Error('No safe history database fallback path is available');
   }
-  return fallback;
+  if (options.settings && typeof options.settings.historyDbFile === 'string' && options.settings.historyDbFile.trim()) {
+    const candidate = path.resolve(options.settings.historyDbFile.trim());
+    if (isAllowedHistoryDbPath(candidate, fallbackRoots)) {
+      return candidate;
+    }
+    console.warn('[history-schema] Rejected out-of-bounds historyDbFile from settings; falling back to default');
+  }
+  return safeFallback;
 }
 
 module.exports = {
   RECEIVED_MESSAGES_DDL,
   HISTORY_COLUMNS,
   applyHistorySchema,
+  isAllowedHistoryDbPath,
   resolveHistoryDbFile,
 };

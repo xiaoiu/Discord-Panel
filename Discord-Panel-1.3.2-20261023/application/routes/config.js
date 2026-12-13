@@ -2,6 +2,7 @@
 const { HttpError, json, readBody } = require('../lib/http-util');
 const { MESSAGE_LANGUAGE_MODES, normalizeMessageLanguage } = require('../lib/paths');
 const {
+  withConfigLock,
   readConfig,
   writeConfig,
   sanitizeConfig,
@@ -34,11 +35,16 @@ async function routeConfig(method, pathname, req, res) {
     if (!MESSAGE_LANGUAGE_MODES.has(messageLanguage)) {
       throw new HttpError(400, '机器人消息语言无效');
     }
-    const config = await readConfig();
-    const changed = config.messageLanguage !== messageLanguage;
+    const { changed, nextLang } = await withConfigLock(async () => {
+      const config = await readConfig();
+      const didChange = config.messageLanguage !== messageLanguage;
+      if (didChange) {
+        config.messageLanguage = messageLanguage;
+        await writeConfig(config);
+      }
+      return { changed: didChange, nextLang: config.messageLanguage };
+    });
     if (changed) {
-      config.messageLanguage = messageLanguage;
-      await writeConfig(config);
       accounts.audit({
         actor: session.username,
         action: 'config.message_language',
@@ -49,7 +55,7 @@ async function routeConfig(method, pathname, req, res) {
     return json(res, 200, {
       ok: true,
       changed,
-      messageLanguage: config.messageLanguage,
+      messageLanguage: nextLang,
     });
   }
 
@@ -85,11 +91,16 @@ async function routeConfig(method, pathname, req, res) {
     if (body.dryRun === false && body.confirmDisable !== true) {
       throw new HttpError(400, '关闭安全模式必须明确确认');
     }
-    const config = await readConfig();
-    const changed = config.dryRun !== body.dryRun;
+    const { changed, activeDryRun } = await withConfigLock(async () => {
+      const config = await readConfig();
+      const didChange = config.dryRun !== body.dryRun;
+      if (didChange) {
+        config.dryRun = body.dryRun;
+        await writeConfig(config);
+      }
+      return { changed: didChange, activeDryRun: config.dryRun };
+    });
     if (changed) {
-      config.dryRun = body.dryRun;
-      await writeConfig(config);
       accounts.audit({
         actor: session.username,
         action: body.dryRun ? 'security_mode.enable' : 'security_mode.disable',
@@ -98,7 +109,7 @@ async function routeConfig(method, pathname, req, res) {
         result: body.dryRun ? 'ok' : 'warn',
       });
     }
-    return json(res, 200, { ok: true, dryRun: config.dryRun, changed });
+    return json(res, 200, { ok: true, dryRun: activeDryRun, changed });
   }
 
   return false;

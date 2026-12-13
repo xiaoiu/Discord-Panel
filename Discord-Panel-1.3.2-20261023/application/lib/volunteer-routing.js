@@ -1,89 +1,206 @@
 'use strict';
 /**
  * Encrypted Volunteer Routing Store + Excel (.xlsx) Import/Export + Conflict Resolution.
- *
- * Security model:
- * - Each volunteer route row stores sensitive fields (userId, volunteerName,
- *   managerUsername, webhookTargetId, note) encrypted at rest with AES-256-GCM
- *   using a 256-bit key stored in PRIVATE_DIR/volunteer-routing.key (mode 0600).
- * - Exact lookups and conflict detection use salted HMAC-SHA256 blind indexes
- *   (user_id_hash, manager_hash) so plaintext UserIDs are never indexed in SQLite.
+ * Builds on ./routing-core (HKDF-SHA256 subkey separation + AES-256-GCM + Fail-Closed lookup).
  */
-const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const ExcelJS = require('exceljs');
-const { PRIVATE_DIR, SNOWFLAKE } = require('./paths');
+const routingCore = require('./routing-core');
 
-const CONFLICT_REASON = 'USERID同时存在于两个管理员的名单当中，需要进一步确认是谁的';
-const ROUTING_KEY_FILE = process.env.PANEL_ROUTING_KEY_FILE
-  || path.join(PRIVATE_DIR, 'volunteer-routing.key');
+const {
+  CONFLICT_REASON,
+  ROUTING_KEY_FILE,
+  deriveKeyBundle,
+  loadRoutingKey,
+  ensureRoutingKey,
+  resetRoutingKeyCache,
+  blindHash,
+  legacyBlindHash,
+  blindHashCandidates,
+  encryptRoutePayload,
+  decryptRoutePayload,
+  isBoss,
+  isManagerOrBoss,
+  lookupUserRouting,
+} = routingCore;
 
-let cachedKey = null;
+const MAX_XLSX_ZIP_ENTRIES = 200;
+const MAX_XLSX_SINGLE_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+const MAX_XLSX_ROWS = 10000;
 
-function ensureRoutingKey(keyFile = ROUTING_KEY_FILE) {
-  if (cachedKey && keyFile === ROUTING_KEY_FILE) return cachedKey;
-  const dir = path.dirname(keyFile);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o750 });
-  let keyBuf;
+function exposedError(message, status = 400) {
+  const err = new Error(message);
+  err.status = status;
+  err.expose = true;
+  return err;
+}
+
+function runInImmediateTx(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
   try {
-    const raw = fs.readFileSync(keyFile, 'utf8').trim();
-    keyBuf = Buffer.from(raw, 'base64url');
-    if (keyBuf.length !== 32) throw new Error('invalid key length');
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
   } catch (err) {
-    if (err?.code !== 'ENOENT' && err?.message !== 'invalid key length') throw err;
-    keyBuf = crypto.randomBytes(32);
-    const tmp = `${keyFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    fs.writeFileSync(tmp, `${keyBuf.toString('base64url')}\n`, { mode: 0o600 });
-    fs.chmodSync(tmp, 0o600);
-    fs.renameSync(tmp, keyFile);
+    try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw err;
   }
-  try {
-    fs.chmodSync(keyFile, 0o600);
-  } catch { /* ignore if read-only in bot process */ }
-  if (keyFile === ROUTING_KEY_FILE) cachedKey = keyBuf;
-  return keyBuf;
 }
 
-function blindHash(kind, value, key = ensureRoutingKey()) {
-  return crypto
-    .createHmac('sha256', key)
-    .update(`${kind}:${String(value || '').trim().toLowerCase()}`)
-    .digest('base64url');
+/**
+ * Inspect ZIP header & Central Directory before passing buffer to ExcelJS
+ * to block Zip Bombs, ZIP64 oversized payloads, and non-ZIP files.
+ */
+function inspectZipSafety(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 22 || buffer.length > 8 * 1024 * 1024) {
+    throw exposedError('Excel 文件为空或超过 8 MB 限制');
+  }
+  if (buffer.readUInt32LE(0) !== 0x04034b50) {
+    throw exposedError('仅支持有效的 .xlsx 格式文件');
+  }
+
+  // Locate End of Central Directory (EOCD) signature 0x06054b50 near tail
+  const minEocdOffset = Math.max(0, buffer.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= minEocdOffset; i -= 1) {
+    if (
+      buffer.readUInt32LE(i) === 0x06054b50
+      && buffer.readUInt16LE(i + 20) === buffer.length - i - 22
+    ) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw exposedError('Excel 压缩结构损坏，无法解析');
+  }
+
+  const diskNumber = buffer.readUInt16LE(eocdOffset + 4);
+  const centralDirectoryDisk = buffer.readUInt16LE(eocdOffset + 6);
+  const entriesOnDisk = buffer.readUInt16LE(eocdOffset + 8);
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+
+  if (
+    diskNumber !== 0
+    || centralDirectoryDisk !== 0
+    || entriesOnDisk !== totalEntries
+    || totalEntries === 0
+    || totalEntries > MAX_XLSX_ZIP_ENTRIES
+  ) {
+    throw exposedError('Excel 内部条目数量超出安全限制');
+  }
+  if (
+    cdSize === 0xffffffff
+    || cdOffset === 0xffffffff
+    || cdOffset + cdSize !== eocdOffset
+  ) {
+    throw exposedError('Excel 压缩目录超出安全限制');
+  }
+
+  let ptr = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  let totalUncompressed = 0;
+  let seenEntries = 0;
+
+  while (ptr + 46 <= cdEnd && seenEntries < totalEntries) {
+    if (buffer.readUInt32LE(ptr) !== 0x02014b50) {
+      throw exposedError('Excel 压缩目录签名无效');
+    }
+    const flags = buffer.readUInt16LE(ptr + 8);
+    const compressionMethod = buffer.readUInt16LE(ptr + 10);
+    const compressedSize = buffer.readUInt32LE(ptr + 20);
+    const uncompressedSize = buffer.readUInt32LE(ptr + 24);
+    const nameLen = buffer.readUInt16LE(ptr + 28);
+    const extraLen = buffer.readUInt16LE(ptr + 30);
+    const commentLen = buffer.readUInt16LE(ptr + 32);
+    const localHeaderOffset = buffer.readUInt32LE(ptr + 42);
+    const entryEnd = ptr + 46 + nameLen + extraLen + commentLen;
+
+    if (
+      compressedSize === 0xffffffff
+      || uncompressedSize === 0xffffffff
+      || localHeaderOffset === 0xffffffff
+      || entryEnd > cdEnd
+      || (flags & 0x0001) !== 0
+    ) {
+      throw exposedError('Excel 压缩条目无效或超出安全限制');
+    }
+
+    const fileName = buffer.toString('utf8', ptr + 46, Math.min(cdEnd, ptr + 46 + nameLen));
+    if (fileName.includes('..') || path.isAbsolute(fileName) || fileName.startsWith('/') || fileName.startsWith('\\')) {
+      throw exposedError('Excel 内部路径不合法');
+    }
+
+    const declaredRemaining = MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed;
+    const maxEntryBytes = Math.min(MAX_XLSX_SINGLE_ENTRY_BYTES, declaredRemaining);
+    if (uncompressedSize > maxEntryBytes) {
+      throw exposedError('Excel 解压体积超出安全上限');
+    }
+
+    if (localHeaderOffset + 30 > cdOffset || buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw exposedError('Excel 本地压缩头无效');
+    }
+    const localFlags = buffer.readUInt16LE(localHeaderOffset + 6);
+    const localMethod = buffer.readUInt16LE(localHeaderOffset + 8);
+    const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
+    const dataOffset = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (
+      localMethod !== compressionMethod
+      || ((localFlags ^ flags) & 0x0009) !== 0
+      || localNameLen !== nameLen
+      || dataOffset > cdOffset
+      || compressedSize > cdOffset - dataOffset
+      || !buffer.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localNameLen)
+        .equals(buffer.subarray(ptr + 46, ptr + 46 + nameLen))
+    ) {
+      throw exposedError('Excel 本地压缩数据边界无效');
+    }
+
+    const compressedData = buffer.subarray(dataOffset, dataOffset + compressedSize);
+    let actualUncompressedSize;
+    if (compressionMethod === 0) {
+      actualUncompressedSize = compressedSize;
+    } else if (compressionMethod === 8) {
+      try {
+        actualUncompressedSize = zlib.inflateRawSync(compressedData, {
+          maxOutputLength: maxEntryBytes + 1,
+        }).length;
+      } catch {
+        throw exposedError('Excel 解压内容无效或超出安全上限');
+      }
+    } else {
+      throw exposedError('Excel 使用了不支持的压缩格式');
+    }
+
+    if (actualUncompressedSize > maxEntryBytes || actualUncompressedSize !== uncompressedSize) {
+      throw exposedError('Excel 实际解压体积与声明不符或超出安全上限');
+    }
+    totalUncompressed += actualUncompressedSize;
+    if (totalUncompressed > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw exposedError('Excel 解压总体积超出 32 MB 安全上限');
+    }
+
+    ptr = entryEnd;
+    seenEntries += 1;
+  }
+
+  if (seenEntries !== totalEntries || ptr !== cdEnd) {
+    throw exposedError('Excel 压缩目录条目不完整');
+  }
 }
 
-function encryptRoutePayload(payload, key = ensureRoutingKey()) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
-  const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return JSON.stringify({
-    v: 1,
-    alg: 'AES-256-GCM',
-    iv: iv.toString('base64url'),
-    tag: tag.toString('base64url'),
-    ct: ct.toString('base64url'),
-  });
-}
-
-function decryptRoutePayload(envelopeStr, key = ensureRoutingKey()) {
-  const env = typeof envelopeStr === 'string' ? JSON.parse(envelopeStr) : envelopeStr;
-  const iv = Buffer.from(env.iv, 'base64url');
-  const tag = Buffer.from(env.tag, 'base64url');
-  const ct = Buffer.from(env.ct, 'base64url');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(tag);
-  const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
-  return JSON.parse(pt.toString('utf8'));
-}
-
-function isBoss(role) {
-  return role === 'root' || role === 'admin';
-}
-
-function isManagerOrBoss(role) {
-  return role === 'root' || role === 'admin' || role === 'manager';
+function sanitizeSpreadsheetCell(value) {
+  const str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
 }
 
 function normalizeUserId(raw) {
@@ -96,7 +213,6 @@ function normalizeUserId(raw) {
   const str = String(raw).trim().replace(/^['"`\s]+|['"`\s]+$/g, '');
   if (!str) return '';
   if (/^\d{17,20}$/.test(str)) return str;
-  // Strip accidental trailing .0 from numeric Excel cells
   const cleaned = str.replace(/\.0+$/, '');
   return /^\d{17,20}$/.test(cleaned) ? cleaned : '';
 }
@@ -112,13 +228,14 @@ function cellText(raw) {
 }
 
 function readAllRoutesDecrypted(db, key = ensureRoutingKey()) {
+  const bundle = deriveKeyBundle(key);
   const rows = db
     .prepare('SELECT id, user_id_hash, manager_hash, encrypted_payload, created_by, created_at, updated_at FROM volunteer_routes ORDER BY updated_at DESC, created_at DESC')
     .all();
   const decoded = [];
   for (const row of rows) {
     try {
-      const payload = decryptRoutePayload(row.encrypted_payload, key);
+      const payload = decryptRoutePayload(row.encrypted_payload, bundle);
       decoded.push({
         id: row.id,
         userId: String(payload.userId || ''),
@@ -131,10 +248,9 @@ function readAllRoutesDecrypted(db, key = ensureRoutingKey()) {
         updatedAt: row.updated_at,
       });
     } catch {
-      /* skip corrupted row */
+      /* skip corrupted row in UI listing */
     }
   }
-  // Group by userId to detect cross-manager conflicts
   const managersByUser = new Map();
   for (const item of decoded) {
     if (!managersByUser.has(item.userId)) managersByUser.set(item.userId, new Set());
@@ -159,7 +275,6 @@ function listRoutesForViewer(db, viewer) {
   }
   if (viewer.role === 'manager') {
     const me = String(viewer.username || '').toLowerCase();
-    // Same UserID visible to BOTH managers when conflicted, plus all own routes
     const myConflictUserIds = new Set(
       all
         .filter((r) => r.conflict && r.conflictManagers.some((m) => m.toLowerCase() === me))
@@ -172,89 +287,80 @@ function listRoutesForViewer(db, viewer) {
   return [];
 }
 
-function lookupUserRouting(db, userId, keyFile = ROUTING_KEY_FILE) {
-  const uid = String(userId || '').trim();
-  if (!SNOWFLAKE.test(uid)) {
-    return { status: 'unmatched', routes: [], managers: [], conflictReason: null };
+function resolveCanonicalManager(rawManager, validManagers) {
+  const candidate = String(rawManager || '').trim().slice(0, 64);
+  if (!candidate) throw exposedError('缺少负责管理员用户名');
+  if (validManagers instanceof Map) {
+    const canonical = validManagers.get(candidate.toLowerCase());
+    if (!canonical) {
+      throw exposedError('指定的负责管理员不存在或无管理权限');
+    }
+    return canonical;
   }
-  let key;
-  try {
-    key = ensureRoutingKey(keyFile);
-  } catch {
-    return { status: 'unmatched', routes: [], managers: [], conflictReason: null };
-  }
-  const hash = blindHash('uid', uid, key);
-  const rows = db
-    .prepare('SELECT id, encrypted_payload, created_at, updated_at FROM volunteer_routes WHERE user_id_hash = ? ORDER BY created_at ASC')
-    .all(hash);
-  if (!rows.length) {
-    return { status: 'unmatched', routes: [], managers: [], conflictReason: null };
-  }
-  const routes = [];
-  for (const row of rows) {
-    try {
-      const payload = decryptRoutePayload(row.encrypted_payload, key);
-      if (String(payload.userId) === uid) {
-        routes.push({
-          id: row.id,
-          userId: uid,
-          volunteerName: String(payload.volunteerName || ''),
-          managerUsername: String(payload.managerUsername || ''),
-          webhookTargetId: String(payload.webhookTargetId || ''),
-          note: String(payload.note || ''),
-        });
-      }
-    } catch { /* ignore */ }
-  }
-  const managers = [...new Set(routes.map((r) => r.managerUsername).filter(Boolean))];
-  if (managers.length > 1) {
-    return {
-      status: 'conflict',
-      routes,
-      managers,
-      conflictReason: CONFLICT_REASON,
-    };
-  }
-  if (managers.length === 1) {
-    return {
-      status: 'matched',
-      routes,
-      managers,
-      manager: managers[0],
-      webhookTargetId: routes[0]?.webhookTargetId || '',
-      conflictReason: null,
-    };
-  }
-  return { status: 'unmatched', routes: [], managers: [], conflictReason: null };
+  return candidate;
 }
 
-function upsertVolunteerRoute(db, { userId, volunteerName = '', managerUsername, webhookTargetId = '', note = '', actor }) {
+function validateWebhookTargetId(rawTargetId, validWebhookIds) {
+  const targetId = String(rawTargetId || '').trim().slice(0, 64);
+  if (!targetId) return '';
+  if (validWebhookIds instanceof Set && !validWebhookIds.has(targetId)) {
+    throw exposedError('指定的专属 Make 目标不存在');
+  }
+  return targetId;
+}
+
+function upsertVolunteerRouteCore(db, bundle, {
+  userId,
+  volunteerName = '',
+  managerUsername,
+  webhookTargetId = '',
+  note = '',
+  actor,
+  validManagers = null,
+  validWebhookIds = null,
+}) {
   const uid = normalizeUserId(userId);
-  if (!uid) throw new Error('UserID 格式无效，需为 17–20 位 Discord 数字 ID');
-  const mgr = String(managerUsername || '').trim().slice(0, 64);
-  if (!mgr) throw new Error('缺少负责管理员用户名');
-  const key = ensureRoutingKey();
-  const uidHash = blindHash('uid', uid, key);
-  const mgrHash = blindHash('mgr', mgr, key);
+  if (!uid) throw exposedError('UserID 格式无效，需为 17–20 位 Discord 数字 ID');
+  const mgr = resolveCanonicalManager(managerUsername, validManagers);
+  const whId = validateWebhookTargetId(webhookTargetId, validWebhookIds);
+
+  const uidHash = blindHash('uid', uid, bundle);
+  const mgrHash = blindHash('mgr', mgr, bundle);
+  const oldUidHash = legacyBlindHash('uid', uid, bundle);
+  const oldMgrHash = legacyBlindHash('mgr', mgr, bundle);
+
   const payload = {
     userId: uid,
     volunteerName: String(volunteerName || '').trim().slice(0, 100),
     managerUsername: mgr,
-    webhookTargetId: String(webhookTargetId || '').trim().slice(0, 64),
+    webhookTargetId: whId,
     note: String(note || '').trim().slice(0, 200),
   };
-  const encrypted = encryptRoutePayload(payload, key);
+  const encrypted = encryptRoutePayload(payload, bundle);
   const now = new Date().toISOString();
   const id = crypto.randomUUID();
 
+  // Remove any legacy v1 row for the same (uid, mgr) pair before upserting v2
+  if (oldUidHash !== uidHash || oldMgrHash !== mgrHash) {
+    db.prepare('DELETE FROM volunteer_routes WHERE user_id_hash = ? AND manager_hash = ?')
+      .run(oldUidHash, oldMgrHash);
+  }
+
   db.prepare(`
     INSERT INTO volunteer_routes (id, user_id_hash, manager_hash, encrypted_payload, key_version, created_by, created_at, updated_at)
-    VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+    VALUES (?, ?, ?, ?, 2, ?, ?, ?)
     ON CONFLICT(user_id_hash, manager_hash) DO UPDATE SET
       encrypted_payload = excluded.encrypted_payload,
+      key_version = 2,
       updated_at = excluded.updated_at
   `).run(id, uidHash, mgrHash, encrypted, actor || mgr, now, now);
 
+  return uid;
+}
+
+function upsertVolunteerRoute(db, params) {
+  const bundle = deriveKeyBundle(ensureRoutingKey());
+  const uid = runInImmediateTx(db, () => upsertVolunteerRouteCore(db, bundle, params));
   return lookupUserRouting(db, uid);
 }
 
@@ -262,11 +368,12 @@ function deleteVolunteerRoute(db, { id, viewer }) {
   const all = readAllRoutesDecrypted(db);
   const target = all.find((r) => r.id === id);
   if (!target) return { deleted: false, reason: 'not_found' };
+  // SEC-04: Non-Boss managers can ONLY delete entries owned by themselves
   if (!isBoss(viewer.role)) {
     const me = String(viewer.username || '').toLowerCase();
-    const involved = target.managerUsername.toLowerCase() === me
-      || (target.conflict && target.conflictManagers.some((m) => m.toLowerCase() === me));
-    if (!involved) return { deleted: false, reason: 'forbidden' };
+    if (target.managerUsername.toLowerCase() !== me) {
+      return { deleted: false, reason: 'forbidden' };
+    }
   }
   db.prepare('DELETE FROM volunteer_routes WHERE id = ?').run(id);
   return { deleted: true, route: target };
@@ -284,19 +391,29 @@ function resolveHeaderIndex(headers) {
   };
 }
 
-async function importXlsxBuffer(db, { buffer, viewer, defaultManager = '' }) {
+async function importXlsxBuffer(db, {
+  buffer,
+  viewer,
+  defaultManager = '',
+  validManagers = null,
+  validWebhookIds = null,
+}) {
+  inspectZipSafety(buffer);
+
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
   const sheet = workbook.worksheets[0];
-  if (!sheet) throw new Error('Excel 文件中没有可用的工作表');
+  if (!sheet) throw exposedError('Excel 文件中没有可用的工作表');
+  if (sheet.rowCount > MAX_XLSX_ROWS) {
+    throw exposedError(`Excel 行数超过 ${MAX_XLSX_ROWS} 行安全上限`);
+  }
 
   const headerRow = sheet.getRow(1);
   const headerValues = [];
-  for (let c = 1; c <= Math.max(headerRow.cellCount, 10); c += 1) {
+  for (let c = 1; c <= Math.min(Math.max(headerRow.cellCount, 10), 50); c += 1) {
     headerValues.push(cellText(headerRow.getCell(c).value));
   }
   const cols = resolveHeaderIndex(headerValues);
-  // Fallback positional layout if no recognizable header row
   const hasHeader = cols.userId >= 0;
   const idx = hasHeader ? cols : { userId: 0, volunteerName: 1, manager: 2, webhookTargetId: 3, note: 4 };
   const startRow = hasHeader ? 2 : 1;
@@ -304,43 +421,60 @@ async function importXlsxBuffer(db, { buffer, viewer, defaultManager = '' }) {
   let imported = 0;
   let skipped = 0;
   const errors = [];
-  const conflictUsers = new Map();
+  const touchedUids = new Set();
   const boss = isBoss(viewer.role);
+  const bundle = deriveKeyBundle(ensureRoutingKey());
 
-  for (let r = startRow; r <= sheet.rowCount; r += 1) {
-    const row = sheet.getRow(r);
-    const rawUid = row.getCell(idx.userId + 1).value;
-    const rawName = idx.volunteerName >= 0 ? row.getCell(idx.volunteerName + 1).value : '';
-    const rawMgr = idx.manager >= 0 ? row.getCell(idx.manager + 1).value : '';
-    const rawWh = idx.webhookTargetId >= 0 ? row.getCell(idx.webhookTargetId + 1).value : '';
-    const rawNote = idx.note >= 0 ? row.getCell(idx.note + 1).value : '';
+  runInImmediateTx(db, () => {
+    for (let r = startRow; r <= sheet.rowCount; r += 1) {
+      const row = sheet.getRow(r);
+      const rawUid = row.getCell(idx.userId + 1).value;
+      const rawName = idx.volunteerName >= 0 ? row.getCell(idx.volunteerName + 1).value : '';
+      const rawMgr = idx.manager >= 0 ? row.getCell(idx.manager + 1).value : '';
+      const rawWh = idx.webhookTargetId >= 0 ? row.getCell(idx.webhookTargetId + 1).value : '';
+      const rawNote = idx.note >= 0 ? row.getCell(idx.note + 1).value : '';
 
-    if (!cellText(rawUid) && !cellText(rawName) && !cellText(rawMgr)) continue;
+      if (!cellText(rawUid) && !cellText(rawName) && !cellText(rawMgr)) continue;
 
-    const userId = normalizeUserId(rawUid);
-    if (!userId) {
-      skipped += 1;
-      if (errors.length < 15) errors.push(`第 ${r} 行：UserID 无效（需为 17–20 位数字）`);
-      continue;
+      const userId = normalizeUserId(rawUid);
+      if (!userId) {
+        skipped += 1;
+        if (errors.length < 15) errors.push(`第 ${r} 行：UserID 无效（需为 17–20 位数字）`);
+        continue;
+      }
+
+      let managerUsername = cellText(rawMgr) || String(defaultManager || '').trim() || viewer.username;
+      if (!boss) {
+        managerUsername = viewer.username;
+      }
+
+      try {
+        upsertVolunteerRouteCore(db, bundle, {
+          userId,
+          volunteerName: cellText(rawName),
+          managerUsername,
+          webhookTargetId: cellText(rawWh),
+          note: cellText(rawNote),
+          actor: viewer.username,
+          validManagers,
+          validWebhookIds,
+        });
+        imported += 1;
+        touchedUids.add(userId);
+      } catch (rowErr) {
+        skipped += 1;
+        if (errors.length < 15) {
+          errors.push(`第 ${r} 行：${rowErr.expose ? rowErr.message : '数据校验未通过'}`);
+        }
+      }
     }
+  });
 
-    let managerUsername = cellText(rawMgr) || String(defaultManager || '').trim() || viewer.username;
-    if (!boss) {
-      // Middle-tier manager imports into their own roster
-      managerUsername = viewer.username;
-    }
-
-    const res = upsertVolunteerRoute(db, {
-      userId,
-      volunteerName: cellText(rawName),
-      managerUsername,
-      webhookTargetId: cellText(rawWh),
-      note: cellText(rawNote),
-      actor: viewer.username,
-    });
-    imported += 1;
+  const conflictUsers = new Map();
+  for (const uid of touchedUids) {
+    const res = lookupUserRouting(db, uid);
     if (res.status === 'conflict') {
-      conflictUsers.set(userId, res.managers);
+      conflictUsers.set(uid, res.managers);
     }
   }
 
@@ -379,7 +513,7 @@ async function buildTemplateXlsxBuffer(sampleManager = 'admin', locale = 'zh-CN'
   sheet.addRow({
     userId: '123456789012345678',
     volunteerName: en ? 'Sample Volunteer A' : '示例志愿者A',
-    managerUsername: sampleManager,
+    managerUsername: sanitizeSpreadsheetCell(sampleManager),
     webhookTargetId: '',
     note: en
       ? 'Format UserID as Text so spreadsheet apps do not truncate digits'
@@ -390,99 +524,173 @@ async function buildTemplateXlsxBuffer(sampleManager = 'admin', locale = 'zh-CN'
   return Buffer.from(buf);
 }
 
-function resolveConflictForRouting(db, { userId, messageId = null, targetManager, resolveRouting = true, viewer }) {
+function resolveConflictForRouting(db, {
+  userId,
+  messageId = null,
+  targetManager,
+  resolveRouting = true,
+  viewer,
+  validManagers = null,
+}) {
   const uid = normalizeUserId(userId);
-  if (!uid) throw new Error('UserID 无效');
-  const target = String(targetManager || '').trim();
-  if (!target) throw new Error('请选择归属管理员');
+  if (!uid) throw exposedError('UserID 无效');
+  const rawTarget = String(targetManager || '').trim();
+  if (!rawTarget) throw exposedError('请选择归属管理员');
+  const target = resolveCanonicalManager(rawTarget, validManagers);
+  const bundle = deriveKeyBundle(ensureRoutingKey());
 
-  const routing = lookupUserRouting(db, uid);
-  const allManagers = new Set(routing.managers.map((m) => m.toLowerCase()));
-
-  // Check if message itself has conflict_managers_json
-  if (messageId) {
-    const msgRow = db.prepare('SELECT conflict_managers_json FROM received_messages WHERE message_id = ?').get(messageId);
-    if (msgRow?.conflict_managers_json) {
-      try {
-        for (const m of JSON.parse(msgRow.conflict_managers_json)) allManagers.add(String(m).toLowerCase());
-      } catch { /* ignore */ }
+  return runInImmediateTx(db, () => {
+    const routing = lookupUserRouting(db, uid);
+    if (routing.status === 'error') {
+      throw exposedError('路由密钥或加密数据异常，无法执行裁决', 500);
     }
-  }
 
-  if (!isBoss(viewer.role)) {
+    const candidateMap = new Map();
+    for (const m of routing.managers) {
+      candidateMap.set(String(m).toLowerCase(), m);
+    }
+
+    if (messageId) {
+      const msgRow = db.prepare(
+        'SELECT message_id, user_id, conflict_managers_json FROM received_messages WHERE message_id = ?',
+      ).get(String(messageId));
+      if (!msgRow) {
+        throw exposedError('目标冲突消息不存在', 404);
+      }
+      // SEC-04: Strictly bind messageId to userId to prevent cross-user IDOR
+      if (String(msgRow.user_id) !== uid) {
+        throw exposedError('消息与 UserID 不匹配', 400);
+      }
+      if (msgRow.conflict_managers_json) {
+        try {
+          for (const m of JSON.parse(msgRow.conflict_managers_json)) {
+            const name = String(m || '').trim();
+            if (name && !candidateMap.has(name.toLowerCase())) {
+              candidateMap.set(name.toLowerCase(), name);
+            }
+          }
+        } catch { /* ignore */ }
+      }
+    }
+
+    if (candidateMap.size === 0) {
+      throw exposedError('未找到该 UserID 的待裁决记录', 404);
+    }
+
     const me = String(viewer.username || '').toLowerCase();
-    if (!allManagers.has(me)) {
-      const err = new Error('无权裁决与您无关的冲突记录');
-      err.status = 403;
-      throw err;
+    const targetLower = target.toLowerCase();
+
+    if (!isBoss(viewer.role)) {
+      if (!candidateMap.has(me)) {
+        throw exposedError('无权裁决与您无关的冲突记录', 403);
+      }
+      if (!candidateMap.has(targetLower)) {
+        throw exposedError('仅可在当前冲突涉及的管理员之间确认归属', 400);
+      }
+      // SEC-04: Middle-tier manager can yield ownership to the peer manager,
+      // but cannot unilaterally claim contested ownership and wipe another manager's roster.
+      if (candidateMap.size > 1 && targetLower === me) {
+        throw exposedError('中层管理员仅可将冲突归属让渡给对方；如需裁决归入本人名下并移除对方记录，请由管理员（BOSS）确认', 403);
+      }
     }
-  }
 
-  const now = new Date().toISOString();
-  let updatedMessages = 0;
+    const now = new Date().toISOString();
+    let updatedMessages = 0;
 
-  if (messageId) {
-    const info = db.prepare(`
-      UPDATE received_messages
-      SET conflict_flag = 0,
-          conflict_status = 'resolved',
-          routing_manager = ?,
-          resolved_by = ?,
-          resolved_manager = ?,
-          resolved_at = ?,
-          make_status = CASE WHEN make_status = 'routing_conflict' THEN 'conflict_resolved' ELSE make_status END
-      WHERE message_id = ?
-    `).run(target, viewer.username, target, now, messageId);
-    updatedMessages = info.changes || 0;
-  } else {
-    const info = db.prepare(`
-      UPDATE received_messages
-      SET conflict_flag = 0,
-          conflict_status = 'resolved',
-          routing_manager = ?,
-          resolved_by = ?,
-          resolved_manager = ?,
-          resolved_at = ?,
-          make_status = CASE WHEN make_status = 'routing_conflict' THEN 'conflict_resolved' ELSE make_status END
-      WHERE user_id = ? AND conflict_flag = 1
-    `).run(target, viewer.username, target, now, uid);
-    updatedMessages = info.changes || 0;
-  }
+    if (messageId) {
+      const info = db.prepare(`
+        UPDATE received_messages
+        SET conflict_flag = 0,
+            conflict_status = 'resolved',
+            routing_manager = ?,
+            resolved_by = ?,
+            resolved_manager = ?,
+            resolved_at = ?,
+            make_status = CASE WHEN make_status = 'routing_conflict' THEN 'conflict_resolved' ELSE make_status END
+        WHERE message_id = ? AND user_id = ?
+      `).run(target, viewer.username, target, now, String(messageId), uid);
+      updatedMessages = info.changes || 0;
+    } else {
+      const info = db.prepare(`
+        UPDATE received_messages
+        SET conflict_flag = 0,
+            conflict_status = 'resolved',
+            routing_manager = ?,
+            resolved_by = ?,
+            resolved_manager = ?,
+            resolved_at = ?,
+            make_status = CASE WHEN make_status = 'routing_conflict' THEN 'conflict_resolved' ELSE make_status END
+        WHERE user_id = ? AND conflict_flag = 1
+      `).run(target, viewer.username, target, now, uid);
+      updatedMessages = info.changes || 0;
+    }
 
-  let removedRoutes = 0;
-  if (resolveRouting) {
-    const key = ensureRoutingKey();
-    const uidHash = blindHash('uid', uid, key);
-    const keepMgrHash = blindHash('mgr', target, key);
-    const delInfo = db.prepare(
-      'DELETE FROM volunteer_routes WHERE user_id_hash = ? AND manager_hash != ?',
-    ).run(uidHash, keepMgrHash);
-    removedRoutes = delInfo.changes || 0;
-    // Also mark any remaining pending conflict messages for this userId resolved
-    const extraInfo = db.prepare(`
-      UPDATE received_messages
-      SET conflict_flag = 0,
-          conflict_status = 'resolved',
-          routing_manager = ?,
-          resolved_by = ?,
-          resolved_manager = ?,
-          resolved_at = ?,
-          make_status = CASE WHEN make_status = 'routing_conflict' THEN 'conflict_resolved' ELSE make_status END
-      WHERE user_id = ? AND conflict_flag = 1
-    `).run(target, viewer.username, target, now, uid);
-    updatedMessages += extraInfo.changes || 0;
-  }
+    let removedRoutes = 0;
+    if (resolveRouting) {
+      const [uidV2, uidV1] = blindHashCandidates('uid', uid, bundle);
+      const [mgrV2, mgrV1] = blindHashCandidates('mgr', target, bundle);
+      const uidPlaceholders = uidV1 ? '?, ?' : '?';
+      const mgrPlaceholders = mgrV1 ? '?, ?' : '?';
+      const args = [
+        ...(uidV1 ? [uidV2, uidV1] : [uidV2]),
+        ...(mgrV1 ? [mgrV2, mgrV1] : [mgrV2]),
+      ];
+      const delInfo = db.prepare(
+        `DELETE FROM volunteer_routes WHERE user_id_hash IN (${uidPlaceholders}) AND manager_hash NOT IN (${mgrPlaceholders})`,
+      ).run(...args);
+      removedRoutes = delInfo.changes || 0;
 
-  return { updatedMessages, removedRoutes, resolvedManager: target, resolvedAt: now };
+      // Ensure target manager actually has an entry if conflict came solely from historical message
+      if (candidateMap.size > 0) {
+        const remaining = db.prepare(
+          `SELECT COUNT(*) AS cnt FROM volunteer_routes WHERE user_id_hash IN (${uidPlaceholders})`,
+        ).get(...(uidV1 ? [uidV2, uidV1] : [uidV2]));
+        if (Number(remaining?.cnt || 0) === 0) {
+          const prevRoute = routing.routes?.[0];
+          upsertVolunteerRouteCore(db, bundle, {
+            userId: uid,
+            volunteerName: prevRoute?.volunteerName || '',
+            managerUsername: target,
+            webhookTargetId: prevRoute?.webhookTargetId || '',
+            note: prevRoute?.note || '',
+            actor: viewer.username,
+            validManagers,
+          });
+        }
+      }
+
+      const extraInfo = db.prepare(`
+        UPDATE received_messages
+        SET conflict_flag = 0,
+            conflict_status = 'resolved',
+            routing_manager = ?,
+            resolved_by = ?,
+            resolved_manager = ?,
+            resolved_at = ?,
+            make_status = CASE WHEN make_status = 'routing_conflict' THEN 'conflict_resolved' ELSE make_status END
+        WHERE user_id = ? AND conflict_flag = 1
+      `).run(target, viewer.username, target, now, uid);
+      updatedMessages += extraInfo.changes || 0;
+    }
+
+    return { updatedMessages, removedRoutes, resolvedManager: target, resolvedAt: now };
+  });
 }
 
 module.exports = {
   CONFLICT_REASON,
   ROUTING_KEY_FILE,
+  deriveKeyBundle,
+  loadRoutingKey,
   ensureRoutingKey,
+  resetRoutingKeyCache,
   blindHash,
+  legacyBlindHash,
+  blindHashCandidates,
   encryptRoutePayload,
   decryptRoutePayload,
+  inspectZipSafety,
+  sanitizeSpreadsheetCell,
   isBoss,
   isManagerOrBoss,
   normalizeUserId,

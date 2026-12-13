@@ -255,6 +255,8 @@
       const successUser = $('#success-username');
       if (successDb) successDb.textContent = result?.dbPath || db.dbPath;
       if (successUser) successUser.textContent = result?.username || admin.username;
+      if ($('#setup-admin-password')) $('#setup-admin-password').value = '';
+      if ($('#setup-admin-confirm')) $('#setup-admin-confirm').value = '';
       goTo(4);
       showToast('初始化完成');
     } catch (error) {
@@ -279,6 +281,7 @@
         if (button.classList.contains('theme-toggle')) button.textContent = label;
         button.setAttribute('aria-label', label);
         button.setAttribute('title', title);
+        button.setAttribute('aria-pressed', String(dark));
       });
     };
     const applyTheme = (theme, persistSession = false) => {
@@ -291,72 +294,112 @@
         title: dark ? '已切换到深色模式' : '已切换到浅色模式',
       });
     };
-    let themeMorphTimer = null;
-    let themeMetaTimer = null;
-    let themeVeilNode = null;
-    const ensureThemeVeil = () => {
-      if (themeVeilNode) return themeVeilNode;
-      themeVeilNode = document.createElement('div');
-      themeVeilNode.className = 'theme-luminescence';
-      themeVeilNode.setAttribute('aria-hidden', 'true');
-      document.body.append(themeVeilNode);
-      return themeVeilNode;
-    };
-    const transitionToTheme = (next, { button = null, persistSession = false, notify = true } = {}) => {
-      const root = document.documentElement;
-      const dark = next === 'dark';
-      if (persistSession) {
-        try { sessionStorage.setItem(SESSION_THEME_KEY, dark ? 'dark' : 'light'); } catch { /* ignore */ }
+  let themeTransitionBusy = false;
+let pendingSystemTheme = null;
+const THEME_TRANSITION_MS = 560;
+const themeTransitionPoint = (button) => {
+  const rect = button?.getBoundingClientRect?.();
+  const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+  const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+  const radius = Math.ceil(Math.max(
+    Math.hypot(x, y), Math.hypot(window.innerWidth - x, y),
+    Math.hypot(x, window.innerHeight - y), Math.hypot(window.innerWidth - x, window.innerHeight - y),
+  ));
+  return { x, y, radius };
+};
+const setThemeTransitionVars = ({ x, y, radius }, color) => {
+  const root = document.documentElement;
+  root.style.setProperty('--theme-transition-x', `${x}px`);
+  root.style.setProperty('--theme-transition-y', `${y}px`);
+  root.style.setProperty('--theme-transition-radius', `${radius}px`);
+  root.style.setProperty('--theme-transition-color', color);
+};
+const transitionToTheme = (next, { button = null, persistSession = false, notify = true } = {}) => {
+  if (themeTransitionBusy) return false;
+  const dark = next === 'dark';
+  themeTransitionBusy = true;
+  let active = true;
+  let timer = null;
+  let reveal = null;
+  let viewTransition = null;
+  if (persistSession) {
+    try { sessionStorage.setItem(SESSION_THEME_KEY, next); } catch { /* ignore */ }
+  }
+  const finish = () => {
+    if (!active) return;
+    active = false;
+    clearTimeout(timer);
+    // For the fallback, retain the old UI until the expanding cover fills the viewport.
+    // This also ensures a failed or skipped View Transition still applies the change.
+    if (document.documentElement.dataset.theme !== next) applyTheme(next, false);
+    reveal?.remove();
+    themeTransitionBusy = false;
+    if (notify) notifyThemeChange(dark);
+    if (pendingSystemTheme !== null) {
+      const pending = pendingSystemTheme;
+      pendingSystemTheme = null;
+      if (document.documentElement.dataset.theme !== pending) {
+        transitionToTheme(pending, { notify: true });
       }
-      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        applyTheme(next, persistSession);
-        if (notify) notifyThemeChange(dark);
-        return;
-      }
-      root.classList.add('theme-morph');
-      void root.offsetHeight;
-      root.dataset.theme = next;
-      if (button?.classList.contains('brand-mark')) {
-        button.classList.remove('theme-spin-dark', 'theme-spin-light');
-        void button.offsetWidth;
-        button.classList.add(dark ? 'theme-spin-dark' : 'theme-spin-light');
-      }
-      const veil = ensureThemeVeil();
-      veil.classList.remove('sweeping', 'to-light');
-      if (!dark) veil.classList.add('to-light');
-      void veil.offsetWidth;
-      veil.classList.add('sweeping');
-      if (notify) requestAnimationFrame(() => notifyThemeChange(dark));
-
-      clearTimeout(themeMorphTimer);
-      clearTimeout(themeMetaTimer);
-      themeMorphTimer = setTimeout(() => {
-        root.classList.remove('theme-morph');
-        veil.classList.remove('sweeping');
-        button?.classList.remove('theme-spin-dark', 'theme-spin-light');
-      }, 540);
-      themeMetaTimer = setTimeout(() => syncThemeMeta(dark, false), 520);
-    };
-    $$('[data-theme-toggle]').forEach((button) => {
-      button.addEventListener('click', () => {
-        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-        transitionToTheme(next, { button, persistSession: true, notify: true });
+    }
+  };
+  const reduced = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) {
+    finish();
+    return true;
+  }
+  setThemeTransitionVars(themeTransitionPoint(button), dark ? '#111827' : '#f8fafc');
+  const runFallback = () => {
+    reveal = document.createElement('div');
+    reveal.className = 'theme-transition-reveal';
+    reveal.setAttribute('aria-hidden', 'true');
+    document.body.append(reveal);
+    reveal.addEventListener('animationend', finish, { once: true });
+    reveal.addEventListener('animationcancel', finish, { once: true });
+  };
+  if (typeof document.startViewTransition === 'function') {
+    try {
+      viewTransition = document.startViewTransition(() => {
+        if (active) applyTheme(next, false);
       });
+      viewTransition.finished.then(finish, finish);
+    } catch {
+      runFallback();
+    }
+  } else {
+    runFallback();
+  }
+  // Avoid a stuck lock if an animation is cancelled or the browser omits its event.
+  timer = setTimeout(() => {
+    viewTransition?.skipTransition?.();
+    finish();
+  }, THEME_TRANSITION_MS + 2000);
+  return true;
+};
+$$('[data-theme-toggle]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (themeTransitionBusy) return;
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      transitionToTheme(next, { button, persistSession: true, notify: true });
     });
+  });
     syncThemeMeta(document.documentElement.dataset.theme === 'dark');
     window.addEventListener('panel-locale-change', () => {
       syncThemeMeta(document.documentElement.dataset.theme === 'dark');
     });
     const systemDarkQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-    systemDarkQuery?.addEventListener?.('change', (event) => {
-      try { sessionStorage.removeItem(SESSION_THEME_KEY); } catch { /* ignore */ }
-      const next = event.matches ? 'dark' : 'light';
-      if (document.documentElement.dataset.theme !== next) {
-        transitionToTheme(next, { button: null, persistSession: false, notify: true });
-      } else {
-        notifyThemeChange(event.matches);
-      }
-    });
+systemDarkQuery?.addEventListener?.('change', (event) => {
+  try { sessionStorage.removeItem(SESSION_THEME_KEY); } catch { /* ignore */ }
+  const next = event.matches ? 'dark' : 'light';
+  if (themeTransitionBusy) {
+    pendingSystemTheme = next;
+  } else if (document.documentElement.dataset.theme !== next) {
+    transitionToTheme(next, { notify: true });
+  } else {
+    notifyThemeChange(event.matches);
+  }
+});
     try {
       if (sessionStorage.getItem(SESSION_THEME_NOTIFIED_KEY) !== '1') {
         sessionStorage.setItem(SESSION_THEME_NOTIFIED_KEY, '1');

@@ -22,6 +22,9 @@
     '服务器与频道': 'Servers & Channels',
     '消息历史': 'Message History',
     '欢迎回来': 'Welcome back',
+    '管理员登录': 'Administrator sign in',
+    '当前账户': 'Current account',
+    '运行总览': 'Operations overview',
     '请使用管理员账户登录控制台。': 'Sign in to the console with an administrator or collaborator account.',
     '账号': 'Username',
     '密码': 'Password',
@@ -143,6 +146,8 @@
     '已归档': 'Archived',
     '路由冲突 · 未转发': 'Routing conflict · held',
     '冲突已裁决': 'Conflict resolved',
+    '路由校验异常 · 已拦截': 'Routing error · blocked',
+    '专属目标未启用 · 已拦截': 'Dedicated target disabled · blocked',
     '⚠️ 冲突未转发': '⚠️ Conflict held',
     '前往志愿者路由确认归属 →': 'Confirm ownership in Volunteer Routing →',
     '未知用户': 'Unknown user',
@@ -506,7 +511,32 @@
     '请选择归属管理员': 'Please select an assigned manager.',
     '无权删除此路由记录': 'You do not have permission to remove this routing entry.',
     '路由记录不存在': 'Routing entry does not exist.',
+    '路由记录保存失败': 'Failed to save routing entry.',
+    '冲突裁决失败': 'Failed to resolve routing conflict.',
     '无权裁决与您无关的冲突记录': 'You do not have permission to resolve conflicts outside your roster.',
+    '仅可在当前冲突涉及的管理员之间确认归属': 'Ownership can only be assigned among the managers involved in this conflict.',
+    '中层管理员仅可将冲突归属让渡给对方；如需裁决归入本人名下并移除对方记录，请由管理员（BOSS）确认': 'Managers may yield a conflicted UserID to the peer manager; claiming contested ownership and removing peer entries requires an Administrator (BOSS).',
+    '指定的负责管理员不存在或无管理权限': 'The specified manager does not exist or lacks management permissions.',
+    '指定的专属 Make 目标不存在': 'The specified dedicated Make target does not exist.',
+    '目标冲突消息不存在': 'Target conflict message was not found.',
+    '消息与 UserID 不匹配': 'Message ID does not belong to the specified UserID.',
+    '未找到该 UserID 的待裁决记录': 'No pending conflict records found for this UserID.',
+    '路由密钥或加密数据异常，无法执行裁决': 'Routing key or encrypted data error; unable to resolve conflict.',
+    '仅支持有效的 .xlsx 格式文件': 'Only valid .xlsx files are supported.',
+    'Excel 压缩结构损坏，无法解析': 'Corrupted Excel archive structure.',
+    'Excel 内部条目数量超出安全限制': 'Excel archive entry count exceeds safety limit.',
+    'Excel 压缩目录超出安全限制': 'Excel archive directory exceeds safety limit.',
+    'Excel 压缩目录签名无效': 'Invalid Excel archive directory signature.',
+    'Excel 解压体积超出安全上限': 'Excel uncompressed entry size exceeds safety limit.',
+    'Excel 解压总体积超出 32 MB 安全上限': 'Total uncompressed Excel size exceeds the 32 MB safety limit.',
+    'Excel 内部路径不合法': 'Invalid internal path inside Excel archive.',
+    'Excel 压缩目录条目不完整': 'Incomplete Excel archive directory entries.',
+    '数据校验未通过': 'Validation failed',
+    '密码轮换历史校验缺失，请刷新页面后重试': 'Password rotation history verification is missing. Refresh the page and try again.',
+    '当前浏览器缺少加密安全随机数支持': 'Your browser does not support a cryptographically secure random number generator.',
+    '审计分页游标无效': 'Invalid audit log pagination cursor.',
+    '缺少操作类型': 'Action type is required.',
+    '面板尚未完成初始化，请先完成开始向导': 'Control panel setup is not complete. Please finish the setup wizard first.',
   };
 
   const dynamic = [
@@ -573,11 +603,13 @@
     }],
     [/^⚠️ 发现 (\d+) 个冲突 UserID$/, (_, c) => `⚠️ ${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found`],
     [/^第 (\d+) 行：UserID 无效（需为 17–20 位数字）$/, 'Row $1: Invalid UserID (must be 17–20 digits)'],
+    [/^第 (\d+) 行：(.+)$/, (_, rowNum, detail) => `Row ${rowNum}: ${messages[detail] || detail}`],
+    [/^Excel 行数超过 (\d+) 行安全上限$/, 'Excel sheet exceeds the $1-row safety limit.'],
   ];
 
   const textRecords = new WeakMap();
   const attributeRecords = new WeakMap();
-  const ignored = 'script,style,.message-content,.message-author,.avatar-fallback,#welcome-name,[data-no-i18n]';
+  const ignored = 'script,style,textarea,.message-content,.message-author,.conflict-card-content,.routing-row-sub,.user-row strong,.audit-meta,.avatar-fallback,#welcome-name,[data-no-i18n]';
   let locale = 'zh-CN';
 
   function translate(value, targetLocale = locale, contextEl = null) {
@@ -674,8 +706,13 @@
   const observer = new MutationObserver((records) => {
     for (const record of records) {
       if (record.type === 'characterData') translateTextNode(record.target);
-      else if (record.type === 'attributes') translateAttribute(record.target, record.attributeName);
-      else for (const node of record.addedNodes) apply(node);
+      else if (record.type === 'attributes') {
+        if (!record.target.closest?.(ignored)) {
+          translateAttribute(record.target, record.attributeName);
+        }
+      } else {
+        for (const node of record.addedNodes) apply(node);
+      }
     }
   });
   observer.observe(document.body || document.documentElement, {

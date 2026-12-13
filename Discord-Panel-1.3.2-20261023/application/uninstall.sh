@@ -9,8 +9,45 @@ set -euo pipefail
 APP_ROOT="${APP_ROOT:-/opt/discord-panel}"
 BOT_ROOT="${BOT_ROOT:-/opt/discord-bot/app}"
 STATE_DIR="${STATE_DIR:-/var/lib/discord-panel}"
-NGINX_SITE="${NGINX_SITE:-/etc/nginx/sites-available/discord-panel}"
-NGINX_ENABLED="${NGINX_ENABLED:-/etc/nginx/sites-enabled/discord-panel}"
+NGINX_SITE=/etc/nginx/sites-available/discord-panel
+NGINX_ENABLED=/etc/nginx/sites-enabled/discord-panel
+
+# SEC-22: refuse to rm -rf anything that is not a dedicated, absolute, non-system directory
+assert_safe_dir() {
+  local label="$1" dir="$2" normalized
+  if [[ "$dir" != /* || "$dir" == "/" || "$dir" == *..* ]]; then
+    echo "Refusing unsafe $label: '$dir'" >&2; exit 1
+  fi
+  normalized="$(realpath -m -- "$dir")" || { echo "Refusing unresolvable $label: '$dir'" >&2; exit 1; }
+  if [[ "$normalized" != "$dir" ]]; then
+    echo "Refusing non-canonical $label: '$dir' (resolves to '$normalized')" >&2; exit 1
+  fi
+  case "$dir" in
+    /var|/var/*)
+      case "$dir" in
+        /var/lib/discord-panel|/var/lib/discord-panel/*) ;;
+        *) echo "Refusing system directory for $label: '$dir'" >&2; exit 1 ;;
+      esac ;;
+    /bin|/bin/*|/boot|/boot/*|/dev|/dev/*|/etc|/etc/*|/home|/home/*|/lib|/lib/*|/lib64|/lib64/*|/media|/media/*|/mnt|/mnt/*|/opt|/opt/discord-bot|/proc|/proc/*|/root|/root/*|/run|/run/*|/sbin|/sbin/*|/srv|/sys|/sys/*|/tmp|/tmp/*|/usr|/usr/*)
+      echo "Refusing system directory for $label: '$dir'" >&2; exit 1 ;;
+  esac
+  if [[ "$(awk -F/ '{print NF-1}' <<<"$dir")" -lt 2 ]]; then
+    echo "Refusing too-shallow path for $label: '$dir'" >&2; exit 1
+  fi
+}
+assert_disjoint_dirs() {
+  local left_label="$1" left="$2" right_label="$3" right="$4"
+  if [[ "$left" == "$right" || "$left" == "$right/"* || "$right" == "$left/"* ]]; then
+    echo "Refusing overlapping $left_label and $right_label: '$left' / '$right'" >&2
+    exit 1
+  fi
+}
+assert_safe_dir APP_ROOT "$APP_ROOT"
+assert_safe_dir BOT_ROOT "$BOT_ROOT"
+assert_safe_dir STATE_DIR "$STATE_DIR"
+assert_disjoint_dirs APP_ROOT "$APP_ROOT" BOT_ROOT "$BOT_ROOT"
+assert_disjoint_dirs APP_ROOT "$APP_ROOT" STATE_DIR "$STATE_DIR"
+assert_disjoint_dirs BOT_ROOT "$BOT_ROOT" STATE_DIR "$STATE_DIR"
 
 PURGE=0
 ASSUME_YES=0
@@ -70,7 +107,7 @@ systemctl disable --now discord-bot.service 2>/dev/null || true
 echo "==> Removing systemd units"
 rm -f /etc/systemd/system/discord-panel.service \
       /etc/systemd/system/discord-bot.service
-rm -rf /etc/systemd/system/discord-panel.service.d 2>/dev/null || true
+rm -rf /etc/systemd/system/discord-panel.service.d /etc/systemd/system/discord-bot.service.d 2>/dev/null || true
 systemctl daemon-reload
 systemctl reset-failed 2>/dev/null || true
 

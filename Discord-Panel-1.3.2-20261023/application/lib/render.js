@@ -13,11 +13,6 @@ function loadLayout(name) {
   return html;
 }
 
-/**
- * Pages may either be:
- * - full HTML documents (legacy / setup) — returned as-is
- * - a body fragment file name like "views/overview.html" composed into the shared shell
- */
 function renderPage(pageName) {
   const filePath = path.join(PUBLIC_DIR, pageName);
   const raw = fs.readFileSync(filePath, 'utf8');
@@ -34,10 +29,11 @@ function renderPage(pageName) {
   }
   const body = raw.slice(metaMatch ? metaMatch[0].length : 0).trim();
   const layout = loadLayout(LAYOUT);
+  // SEC-28: Use function replacers so `$&`, `$'`, or `$$` in fragment bodies are never misinterpreted
   return layout
-    .replace(/\{\{PAGE\}\}/g, meta.page)
-    .replace(/\{\{TITLE\}\}/g, meta.title)
-    .replace('{{VIEW}}', body);
+    .replace(/\{\{PAGE\}\}/g, () => String(meta.page || 'overview'))
+    .replace(/\{\{TITLE\}\}/g, () => String(meta.title || 'Discord 志愿者控制台'))
+    .replace('{{VIEW}}', () => body);
 }
 
 module.exports = { renderPage };

@@ -1,5 +1,5 @@
 'use strict';
-const { HttpError, json, readBody } = require('../lib/http-util');
+const { HttpError, json, readBody, safeDecodeURIComponent } = require('../lib/http-util');
 const { getHistoryDb, readConfig, readUsers } = require('../lib/store');
 const accounts = require('../lib/accounts-db');
 const {
@@ -12,7 +12,6 @@ const {
   CONFLICT_REASON,
   isBoss,
   listRoutesForViewer,
-  lookupUserRouting,
   upsertVolunteerRoute,
   deleteVolunteerRoute,
   importXlsxBuffer,
@@ -49,15 +48,50 @@ function formatConflictMessageRow(row) {
 }
 
 function listConflictMessagesForViewer(db, viewer) {
+  if (isBoss(viewer.role)) {
+    const rows = db
+      .prepare(`SELECT * FROM received_messages
+                WHERE conflict_flag = 1 OR conflict_status = 'pending'
+                ORDER BY created_at DESC LIMIT 100`)
+      .all();
+    return rows.map(formatConflictMessageRow);
+  }
+  const me = String(viewer.username || '').toLowerCase();
+  // SEC-28: Filter by involved manager inside SQL before LIMIT 100 so unrelated conflicts cannot starve a manager's queue
   const rows = db
     .prepare(`SELECT * FROM received_messages
-              WHERE conflict_flag = 1 OR conflict_status = 'pending'
+              WHERE (conflict_flag = 1 OR conflict_status = 'pending')
+                AND EXISTS (
+                  SELECT 1 FROM json_each(
+                    CASE WHEN json_valid(conflict_managers_json) THEN conflict_managers_json ELSE '[]' END
+                  )
+                  WHERE lower(CAST(value AS TEXT)) = ?
+                )
               ORDER BY created_at DESC LIMIT 100`)
-    .all();
-  const formatted = rows.map(formatConflictMessageRow);
-  if (isBoss(viewer.role)) return formatted;
-  const me = String(viewer.username || '').toLowerCase();
-  return formatted.filter((m) => m.conflictManagers.some((name) => String(name).toLowerCase() === me));
+    .all(me);
+  return rows.map(formatConflictMessageRow);
+}
+
+async function loadRoutingReferenceSets() {
+  const [usersData, config] = await Promise.all([readUsers(), readConfig()]);
+  const validManagers = new Map();
+  const visibleManagers = [];
+  for (const u of usersData.users || []) {
+    if (u.disabled) continue;
+    if (['root', 'admin', 'manager'].includes(u.role)) {
+      validManagers.set(u.username.toLowerCase(), u.username);
+      if (!u.hidden && u.role !== 'root') {
+        visibleManagers.push({ username: u.username, role: u.role });
+      }
+    }
+  }
+  const webhookTargets = (config.webhookTargets || []).map((w) => ({
+    id: w.id,
+    name: w.name,
+    enabled: Boolean(w.enabled),
+  }));
+  const validWebhookIds = new Set(webhookTargets.map((w) => w.id));
+  return { validManagers, visibleManagers, webhookTargets, validWebhookIds };
 }
 
 async function routeRouting(method, pathname, req, res) {
@@ -69,7 +103,7 @@ async function routeRouting(method, pathname, req, res) {
   const db = getHistoryDb();
 
   if (method === 'GET' && pathname === '/api/routing/template.xlsx') {
-    const reqUrl = new URL(req.url, 'http://localhost');
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
     const lang = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'zh-CN';
     const buf = await buildTemplateXlsxBuffer(session.username, lang);
     res.writeHead(200, {
@@ -84,18 +118,8 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'GET' && pathname === '/api/routing') {
     const routes = listRoutesForViewer(db, session);
     const conflictMessages = listConflictMessagesForViewer(db, session);
-    const usersData = await readUsers();
-    const managers = usersData.users
-      .filter((u) => !u.disabled && !u.hidden && ['admin', 'manager'].includes(u.role))
-      .map((u) => ({ username: u.username, role: u.role }));
-    const config = await readConfig();
-    const webhookTargets = (config.webhookTargets || []).map((w) => ({
-      id: w.id,
-      name: w.name,
-      enabled: Boolean(w.enabled),
-    }));
+    const { visibleManagers, webhookTargets } = await loadRoutingReferenceSets();
 
-    // Build distinct conflicted user summary
     const conflictUserMap = new Map();
     for (const r of routes) {
       if (r.conflict && !conflictUserMap.has(r.userId)) {
@@ -110,7 +134,7 @@ async function routeRouting(method, pathname, req, res) {
 
     return json(res, 200, {
       encrypted: true,
-      algorithm: 'AES-256-GCM + HMAC-SHA256',
+      algorithm: 'HKDF-SHA256 + AES-256-GCM + HMAC-SHA256',
       viewerRole: session.role,
       viewerUsername: session.username,
       isBoss: isBoss(session.role),
@@ -118,38 +142,42 @@ async function routeRouting(method, pathname, req, res) {
       routes,
       conflictUsers: [...conflictUserMap.values()],
       conflictMessages,
-      managers,
+      managers: visibleManagers,
       webhookTargets,
     });
   }
 
   if (method === 'POST' && pathname === '/api/routing/import') {
     checkCsrf(req, session);
-    const body = await readBody(req, 10 * 1024 * 1024);
-    const filename = String(body.filename || '').trim();
+    const body = await readBody(req, 12 * 1024 * 1024);
+    const filename = String(body.filename || '').trim().slice(0, 200);
     const base64 = String(body.base64 || '').trim();
     if (!base64) throw new HttpError(400, '请选择要上传的 .xlsx 文件');
     if (filename && !filename.toLowerCase().endsWith('.xlsx')) {
       throw new HttpError(400, '仅支持 .xlsx 格式的 Excel 表格文件');
     }
-    let buffer;
-    try {
-      buffer = Buffer.from(base64, 'base64');
-    } catch {
+    if (!/^[A-Za-z0-9+/=\s]+$/.test(base64)) {
       throw new HttpError(400, '文件内容解码失败');
     }
+    const buffer = Buffer.from(base64, 'base64');
     if (!buffer.length || buffer.length > 8 * 1024 * 1024) {
       throw new HttpError(400, 'Excel 文件为空或超过 8 MB 限制');
     }
+    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets();
     let result;
     try {
       result = await importXlsxBuffer(db, {
         buffer,
         viewer: session,
         defaultManager: String(body.defaultManager || '').trim(),
+        validManagers,
+        validWebhookIds,
       });
     } catch (err) {
-      throw new HttpError(400, err.message || 'Excel 解析失败，请确认是有效的 .xlsx 文件');
+      throw new HttpError(
+        err?.status || 400,
+        err?.expose ? err.message : 'Excel 解析失败，请确认是有效的 .xlsx 文件',
+      );
     }
     accounts.audit({
       actor: session.username,
@@ -167,6 +195,7 @@ async function routeRouting(method, pathname, req, res) {
     const targetManager = isBoss(session.role)
       ? (String(body.managerUsername || '').trim() || session.username)
       : session.username;
+    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets();
     let lookup;
     try {
       lookup = upsertVolunteerRoute(db, {
@@ -176,9 +205,11 @@ async function routeRouting(method, pathname, req, res) {
         webhookTargetId: body.webhookTargetId,
         note: body.note,
         actor: session.username,
+        validManagers,
+        validWebhookIds,
       });
     } catch (err) {
-      throw new HttpError(400, err.message);
+      throw new HttpError(err?.status || 400, err?.expose ? err.message : '路由记录保存失败');
     }
     accounts.audit({
       actor: session.username,
@@ -197,10 +228,17 @@ async function routeRouting(method, pathname, req, res) {
 
   if (method === 'DELETE' && pathname.startsWith('/api/routing/entries/')) {
     checkCsrf(req, session);
-    const id = decodeURIComponent(pathname.slice('/api/routing/entries/'.length));
+    const id = safeDecodeURIComponent(pathname.slice('/api/routing/entries/'.length));
+    if (!id) throw new HttpError(400, '路由记录不存在');
     const outcome = deleteVolunteerRoute(db, { id, viewer: session });
     if (!outcome.deleted) {
-      throw new HttpError(outcome.reason === 'forbidden' ? 403 : 404, outcome.reason === 'forbidden' ? '无权删除此路由记录' : '路由记录不存在');
+      if (outcome.reason === 'forbidden') {
+        accounts.audit({ actor: session.username, action: 'routing.delete', ip, result: 'denied' });
+      }
+      throw new HttpError(
+        outcome.reason === 'forbidden' ? 403 : 404,
+        outcome.reason === 'forbidden' ? '无权删除此路由记录' : '路由记录不存在',
+      );
     }
     accounts.audit({
       actor: session.username,
@@ -214,6 +252,7 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'POST' && pathname === '/api/routing/resolve') {
     checkCsrf(req, session);
     const body = await readBody(req, 16 * 1024);
+    const { validManagers } = await loadRoutingReferenceSets();
     let outcome;
     try {
       outcome = resolveConflictForRouting(db, {
@@ -222,9 +261,13 @@ async function routeRouting(method, pathname, req, res) {
         targetManager: body.targetManager,
         resolveRouting: body.resolveRouting !== false,
         viewer: session,
+        validManagers,
       });
     } catch (err) {
-      throw new HttpError(err.status || 400, err.message);
+      if (err?.status === 403) {
+        accounts.audit({ actor: session.username, action: 'routing.conflict_resolved', ip, result: 'denied' });
+      }
+      throw new HttpError(err?.status || 400, err?.expose ? err.message : '冲突裁决失败');
     }
     accounts.audit({
       actor: session.username,

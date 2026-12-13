@@ -17,38 +17,35 @@ const {
   getHistoryDbFile,
   ensureDatabaseFilePermissions,
   needsSetup,
-  readUsers,
-  writeUsers,
   defaultConfig,
   writeConfig,
   DEFAULT_HISTORY_DB_FILE,
   CONFIG_FILE,
 } = require('../lib/store');
-const { applyHistorySchema } = require('../history-schema');
+const { applyHistorySchema, isAllowedHistoryDbPath } = require('../history-schema');
 const accounts = require('../lib/accounts-db');
-const { ensureServerEccKey, createRootCredential } = require('../lib/security');
+const { ensureServerEccKey, createRootCredential, validateLoginMaterial } = require('../lib/security');
+const { clientIp } = require('../lib/session');
 
-function allowedDbPath(dbPath) {
-  const allowedRoots = [STATE_DIR, SHARED_DIR, PRIVATE_DIR, path.dirname(DEFAULT_HISTORY_DB_FILE)];
-  return allowedRoots.some((root) => {
-    const normalized = path.resolve(root);
-    return dbPath === normalized || dbPath.startsWith(normalized + path.sep);
-  });
-}
+let setupInFlight = false;
 
 function assertDbPath(dbPath) {
   if (!dbPath || dbPath.length > 512) throw new HttpError(400, '数据库文件路径无效');
   if (!/\.sqlite$/i.test(dbPath) && !/\.db$/i.test(dbPath)) {
     throw new HttpError(400, '数据库文件路径应以 .sqlite 或 .db 结尾');
   }
-  if (!allowedDbPath(dbPath)) {
+  if (!isAllowedHistoryDbPath(dbPath)) {
     throw new HttpError(400, '数据库文件必须位于数据目录或状态目录内');
   }
 }
 
 async function handleSetupStatus(res, setupRequired) {
+  // SEC-05: Hide internal host paths once initial setup is finished
+  if (!setupRequired) {
+    return json(res, 200, { needsSetup: false });
+  }
   return json(res, 200, {
-    needsSetup: setupRequired,
+    needsSetup: true,
     defaultDbPath: DEFAULT_HISTORY_DB_FILE,
     defaultStateDir: STATE_DIR,
     configuredDbPath: getHistoryDbFile() || DEFAULT_HISTORY_DB_FILE,
@@ -56,7 +53,7 @@ async function handleSetupStatus(res, setupRequired) {
 }
 
 async function handleSetupDatabase(req, res, setupRequired) {
-  if (!setupRequired) throw new HttpError(409, '初始化向导已完成，无法再次运行');
+  if (!setupRequired || setupInFlight) throw new HttpError(409, '初始化向导已完成，无法再次运行');
   const body = await readBody(req, 16 * 1024);
   const dbPath = path.resolve(String(body.dbPath || '').trim());
   assertDbPath(dbPath);
@@ -64,6 +61,9 @@ async function handleSetupDatabase(req, res, setupRequired) {
   await fsp.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o750 });
   await fsp.mkdir(PRIVATE_DIR, { recursive: true, mode: 0o750 });
   await fsp.mkdir(SHARED_DIR, { recursive: true, mode: 0o750 });
+
+  // Re-check symlink escape after directory creation
+  assertDbPath(dbPath);
 
   let probe;
   try {
@@ -79,60 +79,78 @@ async function handleSetupDatabase(req, res, setupRequired) {
 }
 
 async function handleSetupComplete(req, res, setupRequired) {
-  if (!setupRequired) throw new HttpError(409, '初始化向导已完成，无法再次运行');
-  const body = await readBody(req, 32 * 1024);
-  const dbPath = path.resolve(String(body.dbPath || '').trim());
-  const username = String(body.username || '').trim();
-  const loginSalt = String(body.loginSalt || '').trim();
-  const loginVerifier = String(body.loginVerifier || '').trim();
-  if (!/^[A-Za-z0-9_.@-]{2,64}$/.test(username)) {
-    throw new HttpError(400, '用户名需为 2–64 位字母、数字或 . _ @ -');
+  if (!setupRequired || setupInFlight) {
+    throw new HttpError(409, '初始化向导已完成，无法再次运行');
   }
-  if (!loginSalt || !loginVerifier) {
-    throw new HttpError(400, '缺少登录证明材料');
-  }
-  assertDbPath(dbPath);
-
-  await fsp.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o750 });
-  await fsp.mkdir(PRIVATE_DIR, { recursive: true, mode: 0o750 });
-  await fsp.mkdir(SHARED_DIR, { recursive: true, mode: 0o750 });
-
-  await atomicWrite(SETTINGS_FILE, `${JSON.stringify({
-    historyDbFile: dbPath,
-    stateDir: STATE_DIR,
-    configuredAt: new Date().toISOString(),
-  }, null, 2)}\n`, 0o660);
-
-  closeHistoryDb();
-  initializeHistoryDb();
-
-  accounts.openAccountsDb();
-  accounts.migrateFromJson();
-  if (accounts.getUser(username)) {
-    throw new HttpError(409, '此用户名已存在');
-  }
-  const created = accounts.createUser({
-    username,
-    role: 'admin',
-    passwordHash: '',
-    loginSalt,
-    loginVerifier,
-    disabled: false,
-    hidden: false,
-  });
-  accounts.recordPasswordHistory(created.id, username, loginVerifier, 'setup');
-  ensureServerEccKey();
-  createRootCredential(loginVerifier);
-  accounts.setInitialAdminId(created.id);
-  accounts.audit({ actor: username, action: 'setup.complete', target: username, detail: { dbPath } });
-
+  setupInFlight = true;
   try {
-    await fsp.access(CONFIG_FILE);
-  } catch {
-    await writeConfig(defaultConfig());
-  }
+    const body = await readBody(req, 32 * 1024);
+    const dbPath = path.resolve(String(body.dbPath || '').trim());
+    const username = String(body.username || '').trim();
+    const loginSalt = String(body.loginSalt || '').trim();
+    const loginVerifier = String(body.loginVerifier || '').trim();
+    if (!/^[A-Za-z0-9_.@-]{2,64}$/.test(username) || username.toLowerCase() === 'root') {
+      throw new HttpError(400, '用户名需为 2–64 位字母、数字或 . _ @ -');
+    }
+    const matCheck = validateLoginMaterial(loginSalt, loginVerifier);
+    if (!matCheck.ok) {
+      throw new HttpError(400, matCheck.error);
+    }
+    assertDbPath(dbPath);
 
-  return json(res, 201, { ok: true, username, dbPath, stateDir: STATE_DIR });
+    await fsp.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o750 });
+    await fsp.mkdir(PRIVATE_DIR, { recursive: true, mode: 0o750 });
+    await fsp.mkdir(SHARED_DIR, { recursive: true, mode: 0o750 });
+    assertDbPath(dbPath);
+
+    accounts.openAccountsDb();
+    accounts.migrateFromJson();
+    if (accounts.getMeta('setup_completed') === '1' || accounts.listUsers().length > 0) {
+      throw new HttpError(409, '初始化向导已完成，无法再次运行');
+    }
+
+    // SEC-15: panel-settings.json mode tightened to 0640 (panel owner writable, group read-only)
+    await atomicWrite(SETTINGS_FILE, `${JSON.stringify({
+      historyDbFile: dbPath,
+      stateDir: STATE_DIR,
+      configuredAt: new Date().toISOString(),
+    }, null, 2)}\n`, 0o640);
+
+    closeHistoryDb();
+    initializeHistoryDb();
+
+    const ip = clientIp(req);
+    accounts.runInTransaction(() => {
+      if (accounts.getMeta('setup_completed') === '1' || accounts.getUser(username)) {
+        throw new HttpError(409, '初始化向导已完成，无法再次运行');
+      }
+      const created = accounts.createUser({
+        username,
+        role: 'admin',
+        passwordHash: '',
+        loginSalt,
+        loginVerifier,
+        disabled: false,
+        hidden: false,
+      });
+      accounts.recordPasswordHistory(created.id, username, loginVerifier, 'setup', loginSalt);
+      ensureServerEccKey();
+      createRootCredential(loginVerifier);
+      accounts.setInitialAdminId(created.id);
+      accounts.setMeta('setup_completed', '1');
+      accounts.audit({ actor: username, action: 'setup.complete', target: username, ip, detail: { dbPath } });
+    });
+
+    try {
+      await fsp.access(CONFIG_FILE);
+    } catch {
+      await writeConfig(defaultConfig());
+    }
+
+    return json(res, 201, { ok: true, username, dbPath, stateDir: STATE_DIR });
+  } finally {
+    setupInFlight = false;
+  }
 }
 
 async function routeSetup(method, pathname, req, res, setupRequired) {

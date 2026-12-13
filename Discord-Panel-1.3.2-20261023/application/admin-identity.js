@@ -8,7 +8,7 @@ function ensureInitialAdminIdentity(data) {
   }
   const candidates = data.users
     .map((user, index) => ({ user, index }))
-    .filter(({ user }) => user.role === 'admin')
+    .filter(({ user }) => user.role === 'admin' && !user.disabled)
     .sort((a, b) => {
       const at = Date.parse(a.user.createdAt || '');
       const bt = Date.parse(b.user.createdAt || '');

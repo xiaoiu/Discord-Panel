@@ -1,5 +1,7 @@
 'use strict';
 
+const FORBIDDEN_COOKIE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -17,34 +19,7 @@ function json(res, status, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function isLoopbackPeer(req) {
-  const peer = req?.socket?.remoteAddress || '';
-  return peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
-}
-
-// True only for a direct TLS socket, or when a loopback reverse proxy
-// (the supported deployment) reports the original scheme as HTTPS.
-// X-Forwarded-Proto from a non-loopback peer is never trusted, so a
-// direct HTTP client cannot spoof a secure connection.
-function isSecureRequest(req) {
-  if (req?.socket?.encrypted) return true;
-  if (!isLoopbackPeer(req)) return false;
-  const proto = String(req.headers['x-forwarded-proto'] || '')
-    .split(',')[0]
-    .trim()
-    .toLowerCase();
-  return proto === 'https';
-}
-
-function sessionCookie(req, value, maxAge) {
-  const secure = isSecureRequest(req) ? '; Secure' : '';
-  return `panel_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
-}
-
-function secureHeaders(res, req) {
-  if (req && isSecureRequest(req)) {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-  }
+function secureHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -55,11 +30,26 @@ function secureHeaders(res, req) {
   );
 }
 
+function safeDecodeURIComponent(value) {
+  if (typeof value !== 'string') return '';
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 function parseCookies(req) {
-  const out = {};
-  for (const item of String(req.headers.cookie || '').split(';')) {
+  const out = Object.create(null);
+  for (const item of String(req?.headers?.cookie || '').split(';')) {
     const i = item.indexOf('=');
-    if (i > 0) out[item.slice(0, i).trim()] = decodeURIComponent(item.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const rawKey = item.slice(0, i).trim();
+    if (!rawKey || FORBIDDEN_COOKIE_KEYS.has(rawKey)) continue;
+    const decoded = safeDecodeURIComponent(item.slice(i + 1).trim());
+    if (decoded !== null) {
+      out[rawKey] = decoded;
+    }
   }
   return out;
 }
@@ -74,7 +64,11 @@ async function readBody(req, maxBytes = 1024 * 1024) {
   }
   if (!chunks.length) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('non_object_json');
+    }
+    return parsed;
   } catch {
     throw new HttpError(400, '请求格式无效');
   }
@@ -84,8 +78,7 @@ module.exports = {
   HttpError,
   json,
   secureHeaders,
-  isSecureRequest,
-  sessionCookie,
+  safeDecodeURIComponent,
   parseCookies,
   readBody,
 };

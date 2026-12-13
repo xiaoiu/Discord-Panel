@@ -1,7 +1,6 @@
 'use strict';
 const fs = require('node:fs');
 const fsp = fs.promises;
-const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { applyHistorySchema, resolveHistoryDbFile: resolveDbFromSettings } = require('../history-schema');
@@ -17,6 +16,14 @@ const {
   normalizeMessageLanguage,
 } = require('./paths');
 const { HttpError } = require('./http-util');
+
+let configMutex = Promise.resolve();
+
+function withConfigLock(fn) {
+  const next = configMutex.then(fn, fn);
+  configMutex = next.catch(() => {});
+  return next;
+}
 
 async function atomicWrite(file, data, mode = 0o660) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -99,7 +106,6 @@ function closeHistoryDb() {
 }
 
 async function readUsers() {
-  // Backed by accounts.sqlite (JSON panel-users.json is migrated once on boot).
   const accounts = require('./accounts-db');
   accounts.openAccountsDb();
   const users = accounts.listUsers().map((u) => ({
@@ -109,40 +115,51 @@ async function readUsers() {
     disabled: u.disabled,
     hidden: u.hidden,
     passwordHash: u.passwordHash,
+    loginSalt: u.loginSalt,
+    loginVerifier: u.loginVerifier,
     createdAt: u.createdAt,
   }));
   return { users, initialAdminId: accounts.getInitialAdminId() };
 }
 
 async function writeUsers(data) {
-  // Compatibility shim: upsert the provided user set into accounts.sqlite.
   const accounts = require('./accounts-db');
   accounts.openAccountsDb();
-  if (data?.initialAdminId) accounts.setInitialAdminId(data.initialAdminId);
-  const incoming = Array.isArray(data?.users) ? data.users : [];
-  for (const u of incoming) {
-    if (!u?.username || !u.passwordHash) continue;
-    const existing = accounts.getUser(u.username);
-    if (!existing) {
-      const created = accounts.createUser({
-        id: u.id,
-        username: u.username,
-        role: u.role,
-        passwordHash: u.passwordHash,
-        disabled: Boolean(u.disabled),
-        hidden: Boolean(u.hidden),
-        createdAt: u.createdAt,
-      });
-      accounts.recordPasswordHistory(created.id, u.username, u.passwordHash, 'import');
-    } else {
-      accounts.updateUser(u.username, {
-        role: u.role,
-        disabled: u.disabled,
-        hidden: u.hidden,
-        passwordHash: u.passwordHash,
-      });
+  accounts.runInTransaction(() => {
+    if (data?.initialAdminId) accounts.setInitialAdminId(data.initialAdminId);
+    const incoming = Array.isArray(data?.users) ? data.users : [];
+    for (const u of incoming) {
+      if (!u?.username || (!u.passwordHash && !u.loginVerifier)) continue;
+      const existing = accounts.getUser(u.username);
+      if (!existing) {
+        const created = accounts.createUser({
+          id: u.id,
+          username: u.username,
+          role: u.role,
+          passwordHash: u.passwordHash || '',
+          loginSalt: u.loginSalt || null,
+          loginVerifier: u.loginVerifier || null,
+          disabled: Boolean(u.disabled),
+          hidden: Boolean(u.hidden),
+          createdAt: u.createdAt,
+        });
+        accounts.recordPasswordHistory(
+          created.id,
+          u.username,
+          u.loginVerifier || u.passwordHash,
+          'import',
+          u.loginSalt || null,
+        );
+      } else {
+        accounts.updateUser(u.username, {
+          role: u.role,
+          disabled: u.disabled,
+          hidden: u.hidden,
+          ...(u.passwordHash !== undefined ? { passwordHash: u.passwordHash } : {}),
+        });
+      }
     }
-  }
+  });
 }
 
 function isSnowflake(id) {
@@ -158,6 +175,20 @@ function uniqueIds(value) {
   return ids;
 }
 
+function isValidMakeWebhookUrl(value) {
+  try {
+    const u = new URL(String(value));
+    const host = u.hostname.toLowerCase();
+    const isMakeDomain = host === 'make.com'
+      || host.endsWith('.make.com')
+      || host === 'integromat.com'
+      || host.endsWith('.integromat.com');
+    return u.protocol === 'https:' && isMakeDomain && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
+
 function validMakeUrl(value) {
   let u;
   try {
@@ -165,12 +196,7 @@ function validMakeUrl(value) {
   } catch {
     throw new HttpError(400, 'Webhook 必须是有效的 HTTPS Make 链接');
   }
-  const host = u.hostname.toLowerCase();
-  const isMakeDomain = host === 'make.com'
-    || host.endsWith('.make.com')
-    || host === 'integromat.com'
-    || host.endsWith('.integromat.com');
-  if (u.protocol !== 'https:' || !isMakeDomain || u.username || u.password) {
+  if (!isValidMakeWebhookUrl(u.toString())) {
     throw new HttpError(400, '仅接受 HTTPS 的 Make Webhook 地址');
   }
   return u.toString();
@@ -255,55 +281,65 @@ async function writeConfig(config) {
 }
 
 async function saveBotConfig(body) {
-  const previous = await readConfig();
-  if (!Array.isArray(body.servers) || body.servers.length > 20) {
-    throw new HttpError(400, '服务器列表格式无效');
-  }
-  const servers = body.servers.map((s) => {
-    const guildId = String(s.guildId || '').trim();
-    if (!isSnowflake(guildId)) throw new HttpError(400, '服务器 ID 无效');
-    return {
-      guildId,
-      name: String(s.name || '').trim().slice(0, 100),
-      channelIds: uniqueIds(s.channelIds || []),
-      threadIds: uniqueIds(s.threadIds || []),
-    };
-  });
-  if (new Set(servers.map((s) => s.guildId)).size !== servers.length) {
-    throw new HttpError(400, '服务器 ID 不能重复');
-  }
-  if (!Array.isArray(body.webhookTargets) || body.webhookTargets.length > 20) {
-    throw new HttpError(400, 'Webhook 目标列表格式无效');
-  }
-  const oldTargets = new Map(previous.webhookTargets.map((w) => [w.id, w]));
-  const webhookTargets = body.webhookTargets.map((w) => {
-    const id = String(w.id || '').trim();
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new HttpError(400, 'Webhook 目标 ID 无效');
-    const old = oldTargets.get(id);
-    const suppliedUrl = String(w.url || '').trim();
-    const url = suppliedUrl ? validMakeUrl(suppliedUrl) : (old?.url || '');
-    if (!url) {
-      throw new HttpError(400, `请为“${String(w.name || 'Webhook').slice(0, 40)}”填写 Make Webhook 地址`);
+  return withConfigLock(async () => {
+    if (!body || typeof body !== 'object') {
+      throw new HttpError(400, '请求格式无效');
     }
-    return {
-      id,
-      name: String(w.name || 'Make 目标').trim().slice(0, 80) || 'Make 目标',
-      url,
-      enabled: Boolean(w.enabled),
+    const previous = await readConfig();
+    if (!Array.isArray(body.servers) || body.servers.length > 20) {
+      throw new HttpError(400, '服务器列表格式无效');
+    }
+    const servers = body.servers.map((s) => {
+      if (!s || typeof s !== 'object') throw new HttpError(400, '服务器列表格式无效');
+      const guildId = String(s.guildId || '').trim();
+      if (!isSnowflake(guildId)) throw new HttpError(400, '服务器 ID 无效');
+      return {
+        guildId,
+        name: String(s.name || '').trim().slice(0, 100),
+        channelIds: uniqueIds(s.channelIds || []),
+        threadIds: uniqueIds(s.threadIds || []),
+      };
+    });
+    if (new Set(servers.map((s) => s.guildId)).size !== servers.length) {
+      throw new HttpError(400, '服务器 ID 不能重复');
+    }
+    if (!Array.isArray(body.webhookTargets) || body.webhookTargets.length > 20) {
+      throw new HttpError(400, 'Webhook 目标列表格式无效');
+    }
+    const oldTargets = new Map(previous.webhookTargets.map((w) => [w.id, w]));
+    const webhookTargets = body.webhookTargets.map((w) => {
+      if (!w || typeof w !== 'object') throw new HttpError(400, 'Webhook 目标列表格式无效');
+      const id = String(w.id || '').trim();
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new HttpError(400, 'Webhook 目标 ID 无效');
+      const old = oldTargets.get(id);
+      const suppliedUrl = String(w.url || '').trim();
+      const url = suppliedUrl ? validMakeUrl(suppliedUrl) : (old?.url || '');
+      if (!url) {
+        throw new HttpError(400, `请为“${String(w.name || 'Webhook').slice(0, 40)}”填写 Make Webhook 地址`);
+      }
+      return {
+        id,
+        name: String(w.name || 'Make 目标').trim().slice(0, 80) || 'Make 目标',
+        url,
+        enabled: Boolean(w.enabled),
+      };
+    });
+    if (new Set(webhookTargets.map((w) => w.id)).size !== webhookTargets.length) {
+      throw new HttpError(400, 'Webhook 目标 ID 无效');
+    }
+    const newConfig = {
+      servers,
+      webhookTargets,
+      messageLanguage: normalizeMessageLanguage(previous.messageLanguage),
+      dryRun: previous.dryRun !== false,
+      updatedAt: new Date().toISOString(),
     };
+    const before = JSON.stringify({ servers: previous.servers, webhookTargets: previous.webhookTargets });
+    const after = JSON.stringify({ servers: newConfig.servers, webhookTargets: newConfig.webhookTargets });
+    if (before === after) return { config: newConfig, changed: false };
+    await writeConfig(newConfig);
+    return { config: newConfig, changed: true };
   });
-  const newConfig = {
-    servers,
-    webhookTargets,
-    messageLanguage: normalizeMessageLanguage(previous.messageLanguage),
-    dryRun: previous.dryRun !== false,
-    updatedAt: new Date().toISOString(),
-  };
-  const before = JSON.stringify({ servers: previous.servers, webhookTargets: previous.webhookTargets });
-  const after = JSON.stringify({ servers: newConfig.servers, webhookTargets: newConfig.webhookTargets });
-  if (before === after) return { config: newConfig, changed: false };
-  await writeConfig(newConfig);
-  return { config: newConfig, changed: true };
 }
 
 function countAdminUsers(users) {
@@ -311,7 +347,17 @@ function countAdminUsers(users) {
 }
 
 function needsSetup(users) {
-  return countAdminUsers(users) === 0;
+  const accounts = require('./accounts-db');
+  accounts.openAccountsDb();
+  if (accounts.getMeta('setup_completed') === '1') {
+    return false;
+  }
+  const list = users?.users || [];
+  if (countAdminUsers(users) > 0) {
+    accounts.setMeta('setup_completed', '1');
+    return false;
+  }
+  return list.length === 0;
 }
 
 module.exports = {
@@ -322,6 +368,7 @@ module.exports = {
   CONFIG_FILE,
   DEFAULT_HISTORY_DB_FILE,
   SETTINGS_FILE,
+  withConfigLock,
   atomicWrite,
   readSettingsSync,
   readSettings,
@@ -335,6 +382,7 @@ module.exports = {
   writeUsers,
   isSnowflake,
   uniqueIds,
+  isValidMakeWebhookUrl,
   validMakeUrl,
   maskUrl,
   sanitizeConfig,
