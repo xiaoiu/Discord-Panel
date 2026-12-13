@@ -148,7 +148,7 @@ function revealRootCredential({ username, challengeId, proof, password }) {
       if (!check.ok) {
         const err = new Error(check.reason === 'challenge_invalid'
           ? '验证请求已过期，请重试'
-          : '无法验证身份；请使用创建该凭据时初始管理员的密码');
+          : '无法验证身份；请使用创建该凭据时初始 BOSS 的密码');
         err.status = 403;
         throw err;
       }
@@ -168,7 +168,7 @@ function revealRootCredential({ username, challengeId, proof, password }) {
     try {
       credential = decryptCredential(JSON.parse(row.envelope_json), verifier, keyRow.private_pem);
     } catch (error) {
-      const err = new Error('无法解密一次性凭据；请使用创建该凭据时初始管理员的密码');
+      const err = new Error('无法解密一次性凭据；请使用创建该凭据时初始 BOSS 的密码');
       err.status = 403;
       err.cause = error;
       throw err;
@@ -297,7 +297,7 @@ async function setCredentials({
         } catch {
           /* leave envelope bound to prior verifier if not matching */
         }
-      } else if (action === 'admin-reset' && accounts.getInitialAdminId() === user.id) {
+      } else if (action === 'admin-reset' && accounts.getInitialBossId() === user.id) {
         // The previous verifier is unavailable during an admin reset. Rotate the
         // still-unclaimed one-time credential so it remains decryptable by the new verifier.
         createRootCredential(newVerifierB64);

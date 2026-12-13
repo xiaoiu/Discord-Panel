@@ -4,13 +4,12 @@ const { getHistoryDb, readConfig, readUsers } = require('../lib/store');
 const accounts = require('../lib/accounts-db');
 const {
   requireSession,
-  requireConfigManager,
+  requireDailyRole,
   checkCsrf,
   clientIp,
 } = require('../lib/session');
 const {
   CONFLICT_REASON,
-  isBoss,
   listRoutesForViewer,
   upsertVolunteerRoute,
   deleteVolunteerRoute,
@@ -18,7 +17,18 @@ const {
   buildTemplateXlsxBuffer,
   resolveConflictForRouting,
 } = require('../lib/volunteer-routing');
-const { visibleWebhookTargets, canSeeDedicatedTargetAlert } = require('../lib/access-policy');
+const {
+  normalizeRole,
+  isBossRole,
+  isMiddleRole,
+  isManagerRole,
+  managerScopeKeys,
+  canAccessManagerScope,
+  visibleWebhookTargets,
+  webhookOwnerUsername,
+  canSeeDedicatedTargetAlert,
+  usernameKey,
+} = require('../lib/access-policy');
 
 function formatConflictMessageRow(row) {
   let managers = [];
@@ -48,8 +58,8 @@ function formatConflictMessageRow(row) {
   };
 }
 
-function listConflictMessagesForViewer(db, viewer) {
-  if (isBoss(viewer.role)) {
+function listConflictMessagesForViewer(db, viewer, users) {
+  if (isBossRole(viewer.role)) {
     const rows = db
       .prepare(`SELECT * FROM received_messages
                 WHERE conflict_flag = 1 OR conflict_status = 'pending'
@@ -57,8 +67,11 @@ function listConflictMessagesForViewer(db, viewer) {
       .all();
     return rows.map(formatConflictMessageRow);
   }
-  const me = String(viewer.username || '').toLowerCase();
-  // SEC-28: Filter by involved manager inside SQL before LIMIT 100 so unrelated conflicts cannot starve a manager's queue
+  const scope = [...(managerScopeKeys(viewer, users) || [])];
+  if (scope.length === 0) return [];
+  const placeholders = scope.map(() => '?').join(', ');
+  // SEC-28: Filter by involved in-scope manager inside SQL before LIMIT 100
+  // so unrelated conflicts cannot starve the viewer's queue.
   const rows = db
     .prepare(`SELECT * FROM received_messages
               WHERE (conflict_flag = 1 OR conflict_status = 'pending')
@@ -66,47 +79,63 @@ function listConflictMessagesForViewer(db, viewer) {
                   SELECT 1 FROM json_each(
                     CASE WHEN json_valid(conflict_managers_json) THEN conflict_managers_json ELSE '[]' END
                   )
-                  WHERE lower(CAST(value AS TEXT)) = ?
+                  WHERE lower(CAST(value AS TEXT)) IN (${placeholders})
                 )
               ORDER BY created_at DESC LIMIT 100`)
-    .all(me);
+    .all(...scope);
   return rows.map(formatConflictMessageRow);
 }
 
 async function loadRoutingReferenceSets(session) {
   const [usersData, config] = await Promise.all([readUsers(), readConfig()]);
+  const users = usersData.users || [];
   const validManagers = new Map();
+  const allManagers = new Map();
   const visibleManagers = [];
-  for (const u of usersData.users || []) {
-    if (u.disabled) continue;
-    if (['root', 'admin', 'manager'].includes(u.role)) {
-      validManagers.set(u.username.toLowerCase(), u.username);
-      if (!u.hidden && u.role !== 'root') {
-        visibleManagers.push({ username: u.username, role: u.role });
-      }
+  for (const u of users) {
+    if (normalizeRole(u.role) !== 'manager' || u.hidden) continue;
+    allManagers.set(usernameKey(u.username), u.username);
+    if (!u.disabled && canAccessManagerScope(session, u.username, users)) {
+      validManagers.set(usernameKey(u.username), u.username);
+      visibleManagers.push({
+        username: u.username,
+        role: 'manager',
+        supervisorUsername: u.supervisorUsername || null,
+      });
     }
   }
-  // Prefix isolation: managers only reference their own targets; boss all.
-  const visibleTargets = session
-    ? visibleWebhookTargets(session, config.webhookTargets || [])
-    : (config.webhookTargets || []);
+  // Prefix isolation + hierarchy: manager=own targets, middle=subordinate
+  // managers' targets, boss=all targets.
+  const visibleTargets = visibleWebhookTargets(session, config.webhookTargets || [], users);
   const webhookTargets = visibleTargets.map((w) => ({
     id: w.id,
     name: w.name,
     enabled: Boolean(w.enabled),
+    ownerUsername: webhookOwnerUsername(w, users),
   }));
   const validWebhookIds = new Set(webhookTargets.map((w) => w.id));
-  return { validManagers, visibleManagers, webhookTargets, validWebhookIds };
+  const validWebhookOwners = new Map(
+    webhookTargets.filter((w) => w.ownerUsername).map((w) => [w.id, w.ownerUsername]),
+  );
+  return {
+    users,
+    validManagers,
+    allManagers,
+    visibleManagers,
+    webhookTargets,
+    validWebhookIds,
+    validWebhookOwners,
+  };
 }
 
-function listDedicatedTargetAlertsForViewer(db, viewer) {
+function listDedicatedTargetAlertsForViewer(db, viewer, users) {
   const rows = db
     .prepare(`SELECT * FROM received_messages
               WHERE make_status = 'dedicated_target_unavailable'
               ORDER BY created_at DESC LIMIT 100`)
     .all();
   return rows
-    .filter((row) => canSeeDedicatedTargetAlert(viewer, row))
+    .filter((row) => canSeeDedicatedTargetAlert(viewer, row, users))
     .map((row) => ({
       id: row.message_id,
       guildId: row.guild_id,
@@ -123,14 +152,18 @@ async function routeRouting(method, pathname, req, res) {
   if (!pathname.startsWith('/api/routing')) return false;
 
   const session = await requireSession(req);
-  requireConfigManager(session);
+  requireDailyRole(session);
   const ip = clientIp(req);
   const db = getHistoryDb();
 
   if (method === 'GET' && pathname === '/api/routing/template.xlsx') {
     const reqUrl = new URL(req.url || '/', 'http://localhost');
     const lang = reqUrl.searchParams.get('lang') === 'en' ? 'en' : 'zh-CN';
-    const buf = await buildTemplateXlsxBuffer(session.username, lang);
+    const refs = await loadRoutingReferenceSets(session);
+    const sampleManager = isManagerRole(session.role)
+      ? session.username
+      : (refs.visibleManagers[0]?.username || 'manager');
+    const buf = await buildTemplateXlsxBuffer(sampleManager, lang);
     res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': 'attachment; filename="volunteer-routing-template.xlsx"',
@@ -141,10 +174,11 @@ async function routeRouting(method, pathname, req, res) {
   }
 
   if (method === 'GET' && pathname === '/api/routing') {
-    const routes = listRoutesForViewer(db, session);
-    const conflictMessages = listConflictMessagesForViewer(db, session);
-    const dedicatedTargetAlerts = listDedicatedTargetAlertsForViewer(db, session);
-    const { visibleManagers, webhookTargets } = await loadRoutingReferenceSets(session);
+    const refs = await loadRoutingReferenceSets(session);
+    const routes = listRoutesForViewer(db, session, refs.users);
+    const conflictMessages = listConflictMessagesForViewer(db, session, refs.users);
+    const dedicatedTargetAlerts = listDedicatedTargetAlertsForViewer(db, session, refs.users);
+    const { visibleManagers, webhookTargets } = refs;
 
     const conflictUserMap = new Map();
     for (const r of routes) {
@@ -163,7 +197,7 @@ async function routeRouting(method, pathname, req, res) {
       algorithm: 'HKDF-SHA256 + AES-256-GCM + HMAC-SHA256',
       viewerRole: session.role,
       viewerUsername: session.username,
-      isBoss: isBoss(session.role),
+      isBoss: isBossRole(session.role),
       conflictReasonDefault: CONFLICT_REASON,
       routes,
       conflictUsers: [...conflictUserMap.values()],
@@ -190,7 +224,7 @@ async function routeRouting(method, pathname, req, res) {
     if (!buffer.length || buffer.length > 8 * 1024 * 1024) {
       throw new HttpError(400, 'Excel 文件为空或超过 8 MB 限制');
     }
-    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets(session);
+    const { validManagers, validWebhookIds, validWebhookOwners } = await loadRoutingReferenceSets(session);
     let result;
     try {
       result = await importXlsxBuffer(db, {
@@ -199,6 +233,7 @@ async function routeRouting(method, pathname, req, res) {
         defaultManager: String(body.defaultManager || '').trim(),
         validManagers,
         validWebhookIds,
+        validWebhookOwners,
       });
     } catch (err) {
       throw new HttpError(
@@ -219,10 +254,18 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'POST' && pathname === '/api/routing/entries') {
     checkCsrf(req, session);
     const body = await readBody(req, 32 * 1024);
-    const targetManager = isBoss(session.role)
-      ? (String(body.managerUsername || '').trim() || session.username)
-      : session.username;
-    const { validManagers, validWebhookIds } = await loadRoutingReferenceSets(session);
+    const requestedManager = String(body.managerUsername || '').trim();
+    const targetManager = isManagerRole(session.role)
+      ? session.username
+      : requestedManager;
+    if (!targetManager) {
+      throw new HttpError(400, '请选择负责管理者');
+    }
+    const refs = await loadRoutingReferenceSets(session);
+    const { validManagers, validWebhookIds, validWebhookOwners } = refs;
+    if (!canAccessManagerScope(session, targetManager, refs.users)) {
+      throw new HttpError(403, '无权管理作用域外管理者的人员名单');
+    }
     let lookup;
     try {
       lookup = upsertVolunteerRoute(db, {
@@ -234,6 +277,7 @@ async function routeRouting(method, pathname, req, res) {
         actor: session.username,
         validManagers,
         validWebhookIds,
+        validWebhookOwners,
       });
     } catch (err) {
       throw new HttpError(err?.status || 400, err?.expose ? err.message : '路由记录保存失败');
@@ -257,7 +301,8 @@ async function routeRouting(method, pathname, req, res) {
     checkCsrf(req, session);
     const id = safeDecodeURIComponent(pathname.slice('/api/routing/entries/'.length));
     if (!id) throw new HttpError(400, '路由记录不存在');
-    const outcome = deleteVolunteerRoute(db, { id, viewer: session });
+    const refs = await loadRoutingReferenceSets(session);
+    const outcome = deleteVolunteerRoute(db, { id, viewer: session, users: refs.users });
     if (!outcome.deleted) {
       if (outcome.reason === 'forbidden') {
         accounts.audit({ actor: session.username, action: 'routing.delete', ip, result: 'denied' });
@@ -279,7 +324,7 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'POST' && pathname === '/api/routing/resolve') {
     checkCsrf(req, session);
     const body = await readBody(req, 16 * 1024);
-    const { validManagers } = await loadRoutingReferenceSets(session);
+    const refs = await loadRoutingReferenceSets(session);
     let outcome;
     try {
       outcome = resolveConflictForRouting(db, {
@@ -288,7 +333,10 @@ async function routeRouting(method, pathname, req, res) {
         targetManager: body.targetManager,
         resolveRouting: body.resolveRouting !== false,
         viewer: session,
-        validManagers,
+        // Canonicalization may name a conflict peer outside the actor's
+        // branch (manager yield); authorization is enforced in the resolver.
+        validManagers: refs.allManagers,
+        users: refs.users,
       });
     } catch (err) {
       if (err?.status === 403) {

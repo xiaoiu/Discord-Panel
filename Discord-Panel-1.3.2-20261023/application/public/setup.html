@@ -24,11 +24,11 @@
         <div class="login-aside-main">
           <p class="eyebrow">FIRST-RUN SETUP</p>
           <h2>开始向导<br>初始化部署。</h2>
-          <p>配置 SQL 数据库路径，并创建第一个管理员账号。</p>
+          <p>配置 SQL 数据库路径，并创建第一个 BOSS 账号。</p>
         </div>
         <div class="login-feature-list">
           <span>数据库初始化</span>
-          <span>管理员账号</span>
+          <span>BOSS 账号</span>
           <span>中英文界面</span>
         </div>
         <div class="login-aside-foot">DISCORD VOLUNTEER WORKSPACE</div>
@@ -47,11 +47,11 @@
 
         <p class="eyebrow">SETUP WIZARD</p>
         <h1 id="setup-title">欢迎使用开始向导</h1>
-        <p class="muted">首次部署时填写数据库与管理员信息。完成后可直接登录控制台。</p>
+        <p class="muted">首次部署时填写数据库与 BOSS 信息。完成后可直接登录控制台。</p>
 
         <ol class="setup-steps" id="setup-steps" aria-label="向导步骤">
           <li class="active" data-step-indicator="1"><span>1</span><em>数据库</em></li>
-          <li data-step-indicator="2"><span>2</span><em>管理员</em></li>
+          <li data-step-indicator="2"><span>2</span><em>BOSS</em></li>
           <li data-step-indicator="3"><span>3</span><em>完成</em></li>
         </ol>
 
@@ -81,11 +81,11 @@
 
           <!-- Step 2: admin -->
           <section class="setup-step" data-step="2" aria-labelledby="step-admin-title" hidden>
-            <h2 id="step-admin-title">创建第一个管理员</h2>
+            <h2 id="step-admin-title">创建第一个 BOSS</h2>
             <p class="muted">该账号用于登录控制台。请使用至少 12 位的强密码，并妥善保存。</p>
             <div class="form-grid single">
               <label>
-                管理员用户名
+                BOSS 用户名
                 <input id="setup-admin-username" name="username" type="text" autocomplete="username" required minlength="2" maxlength="64" pattern="[A-Za-z0-9_.@\-]+">
                 <span class="field-hint">2–64 位字母、数字或 . _ @ -</span>
               </label>
@@ -107,11 +107,11 @@
           <!-- Step 3: done -->
           <section class="setup-step" data-step="3" aria-labelledby="step-done-title" hidden>
             <h2 id="step-done-title">确认并完成初始化</h2>
-            <p class="muted">请核对下列信息。提交后将写入数据库配置并创建管理员账号。</p>
+            <p class="muted">请核对下列信息。提交后将写入数据库配置并创建BOSS 账号。</p>
             <dl class="setup-summary" id="setup-summary">
               <div><dt>数据库文件</dt><dd id="summary-db-path">—</dd></div>
               <div><dt>数据目录</dt><dd id="summary-state-dir">—</dd></div>
-              <div><dt>管理员用户名</dt><dd id="summary-username">—</dd></div>
+              <div><dt>BOSS 用户名</dt><dd id="summary-username">—</dd></div>
             </dl>
             <div class="setup-actions">
               <button class="button secondary" type="button" id="setup-back-3">上一步</button>
@@ -122,10 +122,10 @@
           <!-- Success -->
           <section class="setup-step" data-step="4" aria-labelledby="step-success-title" hidden>
             <h2 id="step-success-title">初始化完成</h2>
-            <p class="muted">数据库与管理员账号已就绪。现在可以登录控制台。</p>
+            <p class="muted">数据库与BOSS 账号已就绪。现在可以登录控制台。</p>
             <ul class="check-list setup-check-list">
               <li><span class="check">✓</span><span><b>数据库已初始化</b><small id="success-db-path">—</small></span></li>
-              <li><span class="check">✓</span><span><b>管理员账号已创建</b><small id="success-username">—</small></span></li>
+              <li><span class="check">✓</span><span><b>BOSS 账号已创建</b><small id="success-username">—</small></span></li>
               <li><span class="check">✓</span><span><b>界面语言可随时切换</b><small>右上角选择简体中文或 English</small></span></li>
             </ul>
             <div class="setup-actions">

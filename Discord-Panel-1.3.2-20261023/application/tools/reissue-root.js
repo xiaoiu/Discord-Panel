@@ -2,7 +2,7 @@
 // Re-issue the one-time root credential for an existing deployment.
 // Run as the panel service user (NOT as OS root, which would re-own the SQLite WAL files):
 //   sudo -u discordpanel env APP_SRC=/opt/discord-panel STATE_DIR=/var/lib/discord-panel node tools/reissue-root.js
-// The initial admin password is read from a hidden prompt (or piped via stdin); it is never
+// The initial BOSS password is read from a hidden prompt (or piped via stdin); it is never
 // accepted through environment variables or command-line arguments.
 const path = require('path');
 const readline = require('readline');
@@ -55,7 +55,7 @@ function readSecret(promptText) {
   const security = require(path.join(APP_SRC, 'lib', 'security.js'));
   const login = require(path.join(APP_SRC, 'lib', 'login-challenge.js'));
 
-  const adminPw = await readSecret('Initial administrator password: ');
+  const adminPw = await readSecret('Initial BOSS password: ');
   if (!adminPw) {
     console.error('Administrator password is required');
     process.exit(1);
@@ -64,11 +64,11 @@ function readSecret(promptText) {
   accounts.openAccountsDb();
   security.ensureServerEccKey();
 
-  const initialId = accounts.getInitialAdminId();
+  const initialId = accounts.getInitialBossId();
   const admin = (initialId && accounts.getUserById(initialId))
-    || accounts.listUsers().find((u) => u.role === 'admin' && !u.disabled);
+    || accounts.listUsers().find((u) => u.role === 'boss' && !u.disabled);
   if (!admin || !admin.loginSalt || !admin.loginVerifier) {
-    console.error('No upgraded admin user found; run the setup wizard / sign in once first');
+    console.error('No upgraded BOSS user found; run the setup wizard / sign in once first');
     process.exit(1);
   }
 
@@ -76,14 +76,14 @@ function readSecret(promptText) {
   const verifier = login.deriveVerifier(adminPw, Buffer.from(admin.loginSalt, 'base64url'));
   const verifierB64 = login.verifierToB64(verifier);
   if (verifierB64 !== admin.loginVerifier) {
-    console.error('Incorrect administrator password');
+    console.error('Incorrect BOSS password');
     process.exit(1);
   }
 
   security.createRootCredential(verifierB64);
-  accounts.setInitialAdminId(admin.id);
+  accounts.setInitialBossId(admin.id);
   accounts.audit({ actor: 'reissue-root', action: 'root_credential.created', target: 'root', detail: { via: 'reissue-root' } });
 
-  console.log(`Root credential re-issued for admin "${admin.username}".`);
+  console.log(`Root credential re-issued for BOSS "${admin.username}".`);
   console.log('Claim it in the panel: Accounts & Collaboration -> One-time root credential.');
 })();

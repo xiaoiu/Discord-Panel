@@ -1,14 +1,21 @@
 'use strict';
 const crypto = require('node:crypto');
+const { normalizeRole } = require('./lib/access-policy');
 
-function ensureInitialAdminIdentity(data) {
+function ensureInitialBossIdentity(data) {
   if (!data || !Array.isArray(data.users)) throw new Error('invalid_user_data');
-  if (typeof data.initialAdminId === 'string' && data.initialAdminId) {
-    return { initialAdmin: data.users.find((user) => user.id === data.initialAdminId) || null, changed: false };
+  const existingId = data.initialBossId || data.initialAdminId;
+  if (typeof existingId === 'string' && existingId) {
+    const existing = data.users.find((user) => user.id === existingId) || null;
+    if (existing && normalizeRole(existing.role) === 'boss' && !existing.disabled) {
+      data.initialBossId = existing.id;
+      data.initialAdminId = existing.id;
+      return { initialBoss: existing, initialAdmin: existing, changed: false };
+    }
   }
   const candidates = data.users
     .map((user, index) => ({ user, index }))
-    .filter(({ user }) => user.role === 'admin' && !user.disabled)
+    .filter(({ user }) => normalizeRole(user.role) === 'boss' && !user.disabled)
     .sort((a, b) => {
       const at = Date.parse(a.user.createdAt || '');
       const bt = Date.parse(b.user.createdAt || '');
@@ -16,18 +23,29 @@ function ensureInitialAdminIdentity(data) {
       const bTime = Number.isFinite(bt) ? bt : Number.MAX_SAFE_INTEGER;
       return aTime - bTime || a.index - b.index;
     });
-  const initialAdmin = candidates[0]?.user || null;
-  if (!initialAdmin) return { initialAdmin: null, changed: false };
-  if (typeof initialAdmin.id !== 'string' || !initialAdmin.id || data.users.some((user) => user !== initialAdmin && user.id === initialAdmin.id)) {
-    initialAdmin.id = crypto.randomUUID();
+  const initialBoss = candidates[0]?.user || null;
+  if (!initialBoss) return { initialBoss: null, initialAdmin: null, changed: false };
+  if (typeof initialBoss.id !== 'string' || !initialBoss.id || data.users.some((user) => user !== initialBoss && user.id === initialBoss.id)) {
+    initialBoss.id = crypto.randomUUID();
   }
-  data.initialAdminId = initialAdmin.id;
-  return { initialAdmin, changed: true };
+  data.initialBossId = initialBoss.id;
+  data.initialAdminId = initialBoss.id;
+  return { initialBoss, initialAdmin: initialBoss, changed: true };
 }
 
-function getInitialAdmin(data) {
-  if (!data || typeof data.initialAdminId !== 'string' || !data.initialAdminId || !Array.isArray(data.users)) return null;
-  return data.users.find((user) => user.id === data.initialAdminId) || null;
+function getInitialBoss(data) {
+  const id = data?.initialBossId || data?.initialAdminId;
+  if (!data || typeof id !== 'string' || !id || !Array.isArray(data.users)) return null;
+  return data.users.find((user) => user.id === id) || null;
 }
 
-module.exports = { ensureInitialAdminIdentity, getInitialAdmin };
+// Compatibility aliases.
+const ensureInitialAdminIdentity = ensureInitialBossIdentity;
+const getInitialAdmin = getInitialBoss;
+
+module.exports = {
+  ensureInitialBossIdentity,
+  getInitialBoss,
+  ensureInitialAdminIdentity,
+  getInitialAdmin,
+};

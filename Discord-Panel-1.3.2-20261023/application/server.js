@@ -85,7 +85,7 @@ async function main() {
   accounts.openAccountsDb();
   const migrated = accounts.migrateFromJson();
   if (migrated) console.info(`[panel] Migrated ${migrated} user(s) from panel-users.json`);
-  accounts.ensureInitialAdminIdentityInDb();
+  accounts.ensureInitialBossIdentityInDb();
 
   const security = require('./lib/security');
   security.ensureServerEccKey();

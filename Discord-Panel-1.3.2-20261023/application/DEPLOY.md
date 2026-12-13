@@ -47,8 +47,8 @@ sudo systemctl restart discord-bot
 ## 部署后
 
 1. 浏览器打开 **`http://服务器IP/`**（不要加 :3000）
-2. 完成开始向导（数据库路径 + 第一个管理员）
-3. 登录后配置服务器 / 频道 / Make Webhook
+2. 完成开始向导（数据库路径 + 第一个 BOSS 账号）
+3. 登录后由 BOSS 配置服务器 / 频道；按 BOSS → 中层 → 管理者创建账号，并把每名管理者分配给一名中层
 4. 默认 **dry-run**，确认无误后再关闭安全模式
 
 ## 服务管理
@@ -92,4 +92,9 @@ sudo bash /opt/discord-panel/uninstall.sh --purge
 
 - **不要**把 `PANEL_HOST` 改成 `0.0.0.0`；保持 `127.0.0.1`，只让 Nginx 暴露 80
 - Nginx 默认仍是 HTTP 明文；不要在此状态下进行公网生产登录。配置域名证书后，应在 Nginx 加 HTTPS（443）并将 HTTP 重定向到 HTTPS，或由可信前置代理终止 TLS。
-- 卸载默认**保留** `/var/lib/discord-panel`（管理员、配置、消息历史）；要连数据一起删再加 `--purge`
+- 卸载默认**保留** `/var/lib/discord-panel`（账号、配置、消息历史）；要连数据一起删再加 `--purge`
+
+
+## 账号层级
+
+日常账号分为 `boss`（BOSS）、`middle`（中层）、`manager`（管理者）；志愿者没有面板账号，`root` 仅作隐藏灾备。BOSS 可见并管理全部业务数据和全局配置；中层只能管理自己下属管理者的账号、Webhook、人员名单、消息历史、冲突与告警；管理者只能处理自己的范围。存量角色在打开账号库时自动迁移：`admin` → `boss`、`operator` → `middle`、`manager` → `manager`。存量管理者默认未分配上级中层，未分配期间仅 BOSS 可见/可管理，部署后应由 BOSS 在“账户与协作”中逐个分配。Webhook 目标继续用负责管理者用户名作名称前缀隔离，例如 `managerName-目标名`。

@@ -3,7 +3,14 @@ const crypto = require('node:crypto');
 const { HttpError, parseCookies } = require('./http-util');
 const { SESSION_TTL_MS } = require('./paths');
 const { readUsers } = require('./store');
-const { getInitialAdmin } = require('../admin-identity');
+const { getInitialBoss } = require('../admin-identity');
+const {
+  normalizeRole,
+  isBossRole,
+  isMiddleRole,
+  isManagerRole,
+  scopeManagerUsernames,
+} = require('./access-policy');
 
 const ABSOLUTE_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_RATE_BUCKETS = 10000;
@@ -42,25 +49,44 @@ function buildSessionCookie(id, maxAge, req) {
 function clientUser(user) {
   return {
     username: user.username,
-    role: user.role,
+    role: normalizeRole(user.role),
+    supervisorUsername: normalizeRole(user.role) === 'manager'
+      ? (user.supervisorUsername || null)
+      : null,
     disabled: Boolean(user.disabled),
     createdAt: user.createdAt,
   };
 }
 
-function isInitialAdminUser(data, user) {
-  const initialAdmin = getInitialAdmin(data);
+function isInitialBossUser(data, user) {
+  const initialBoss = getInitialBoss(data);
   return Boolean(
-    initialAdmin
+    initialBoss
     && user
-    && initialAdmin.id === user.id
-    && initialAdmin.role === 'admin'
-    && !initialAdmin.disabled,
+    && initialBoss.id === user.id
+    && normalizeRole(initialBoss.role) === 'boss'
+    && !initialBoss.disabled,
   );
 }
 
-function enabledAdminCount(users) {
-  return users.filter((user) => user.role === 'admin' && !user.disabled).length;
+const isInitialAdminUser = isInitialBossUser;
+
+function enabledBossCount(users) {
+  return users.filter((user) => normalizeRole(user.role) === 'boss' && !user.disabled).length;
+}
+
+const enabledAdminCount = enabledBossCount;
+
+function enrichSessionScope(session, data, user) {
+  session.username = user.username;
+  session.role = normalizeRole(user.role);
+  session.supervisorUsername = session.role === 'manager'
+    ? (user.supervisorUsername || null)
+    : null;
+  session.scopeManagerUsernames = scopeManagerUsernames(session, data?.users || []);
+  session.isInitialBoss = isInitialBossUser(data, user);
+  session.isInitialAdmin = session.isInitialBoss;
+  return session;
 }
 
 function getSession(req) {
@@ -101,23 +127,32 @@ async function requireSession(req) {
     revokeUserSessions(session.username);
     throw new HttpError(401, '账户已停用或不存在，请重新登录');
   }
-  session.username = user.username;
-  session.role = user.role;
-  session.isInitialAdmin = isInitialAdminUser(data, user);
-  return session;
+  return enrichSessionScope(session, data, user);
 }
 
-function requireAdmin(session) {
-  if (!['admin', 'root'].includes(session.role)) {
-    throw new HttpError(403, '此操作需要管理员权限');
+function requireBoss(session) {
+  if (!isBossRole(session?.role)) {
+    throw new HttpError(403, '此操作需要 BOSS 权限');
   }
 }
 
-function requireConfigManager(session) {
-  if (!['admin', 'manager', 'root'].includes(session.role)) {
-    throw new HttpError(403, '此操作需要管理权限');
+const requireAdmin = requireBoss;
+
+function requireAccountManager(session) {
+  if (!isBossRole(session?.role) && !isMiddleRole(session?.role)) {
+    throw new HttpError(403, '此操作需要 BOSS 或中层权限');
   }
 }
+
+function requireDailyRole(session) {
+  if (!isBossRole(session?.role) && !isMiddleRole(session?.role) && !isManagerRole(session?.role)) {
+    throw new HttpError(403, '当前账户无权执行此操作');
+  }
+}
+
+// Historical name: all daily roles may use scoped operational endpoints.
+// Global configuration endpoints must use requireBoss instead.
+const requireConfigManager = requireDailyRole;
 
 function checkCsrf(req, session) {
   const supplied = String(req.headers['x-csrf-token'] || '');
@@ -135,13 +170,17 @@ function createSession(user, usersData) {
   const session = {
     sessionId: id,
     username: user.username,
-    role: user.role,
-    isInitialAdmin: isInitialAdminUser(usersData, user),
+    role: normalizeRole(user.role),
+    supervisorUsername: null,
+    scopeManagerUsernames: [],
+    isInitialBoss: false,
+    isInitialAdmin: false,
     csrf,
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS,
     absoluteExpiresAt: now + ABSOLUTE_SESSION_TTL_MS,
   };
+  enrichSessionScope(session, usersData, user);
   sessions.set(id, session);
   return { id, session, maxAge: Math.floor(SESSION_TTL_MS / 1000) };
 }
@@ -230,12 +269,18 @@ module.exports = {
   isSecureRequest,
   buildSessionCookie,
   clientUser,
+  isInitialBossUser,
   isInitialAdminUser,
+  enabledBossCount,
   enabledAdminCount,
+  enrichSessionScope,
   getSession,
   revokeUserSessions,
   requireSession,
+  requireBoss,
   requireAdmin,
+  requireAccountManager,
+  requireDailyRole,
   requireConfigManager,
   checkCsrf,
   createSession,

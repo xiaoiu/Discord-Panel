@@ -112,6 +112,7 @@ async function readUsers() {
     id: u.id,
     username: u.username,
     role: u.role,
+    supervisorUsername: u.supervisorUsername || null,
     disabled: u.disabled,
     hidden: u.hidden,
     passwordHash: u.passwordHash,
@@ -119,14 +120,16 @@ async function readUsers() {
     loginVerifier: u.loginVerifier,
     createdAt: u.createdAt,
   }));
-  return { users, initialAdminId: accounts.getInitialAdminId() };
+  const initialBossId = accounts.getInitialBossId();
+  return { users, initialBossId, initialAdminId: initialBossId };
 }
 
 async function writeUsers(data) {
   const accounts = require('./accounts-db');
   accounts.openAccountsDb();
   accounts.runInTransaction(() => {
-    if (data?.initialAdminId) accounts.setInitialAdminId(data.initialAdminId);
+    const initialBossId = data?.initialBossId || data?.initialAdminId;
+    if (initialBossId) accounts.setInitialBossId(initialBossId);
     const incoming = Array.isArray(data?.users) ? data.users : [];
     for (const u of incoming) {
       if (!u?.username || (!u.passwordHash && !u.loginVerifier)) continue;
@@ -136,6 +139,7 @@ async function writeUsers(data) {
           id: u.id,
           username: u.username,
           role: u.role,
+          supervisorUsername: u.supervisorUsername || u.middleUsername || null,
           passwordHash: u.passwordHash || '',
           loginSalt: u.loginSalt || null,
           loginVerifier: u.loginVerifier || null,
@@ -153,6 +157,7 @@ async function writeUsers(data) {
       } else {
         accounts.updateUser(u.username, {
           role: u.role,
+          supervisorUsername: u.supervisorUsername || u.middleUsername || null,
           disabled: u.disabled,
           hidden: u.hidden,
           ...(u.passwordHash !== undefined ? { passwordHash: u.passwordHash } : {}),
@@ -211,7 +216,7 @@ function maskUrl(value) {
   }
 }
 
-function sanitizeConfig(config, session) {
+function sanitizeConfig(config, session, users = null) {
   const { visibleWebhookTargets } = require('./access-policy');
   return {
     servers: config.servers.map((s) => ({
@@ -220,7 +225,7 @@ function sanitizeConfig(config, session) {
       channelIds: s.channelIds,
       threadIds: s.threadIds,
     })),
-    webhookTargets: (session ? visibleWebhookTargets(session, config.webhookTargets) : config.webhookTargets).map((w) => ({
+    webhookTargets: (session ? visibleWebhookTargets(session, config.webhookTargets, users) : config.webhookTargets).map((w) => ({
       id: w.id,
       name: w.name,
       enabled: Boolean(w.enabled),
@@ -281,7 +286,7 @@ async function writeConfig(config) {
   await atomicWrite(CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 0o660);
 }
 
-async function saveBotConfig(body, session) {
+async function saveBotConfig(body, session, users = null) {
   return withConfigLock(async () => {
     if (!body || typeof body !== 'object') {
       throw new HttpError(400, '请求格式无效');
@@ -307,6 +312,19 @@ async function saveBotConfig(body, session) {
     if (!Array.isArray(body.webhookTargets) || body.webhookTargets.length > 20) {
       throw new HttpError(400, 'Webhook 目标列表格式无效');
     }
+    const { isBossRole, canSeeWebhookTarget, webhookNameHasOwnerPrefix, webhookOwnerUsername, canAccessManagerScope } = require('./access-policy');
+    const boss = !session || isBossRole(session.role);
+    if (!boss) {
+      const normalizeServers = (list) => JSON.stringify((list || []).map((server) => ({
+        guildId: String(server.guildId || ''),
+        name: String(server.name || ''),
+        channelIds: [...(server.channelIds || [])].map(String),
+        threadIds: [...(server.threadIds || [])].map(String),
+      })));
+      if (normalizeServers(servers) !== normalizeServers(previous.servers)) {
+        throw new HttpError(403, '只有 BOSS 可以修改服务器与频道配置');
+      }
+    }
     const oldTargets = new Map(previous.webhookTargets.map((w) => [w.id, w]));
     const webhookTargets = body.webhookTargets.map((w) => {
       if (!w || typeof w !== 'object') throw new HttpError(400, 'Webhook 目标列表格式无效');
@@ -328,24 +346,26 @@ async function saveBotConfig(body, session) {
     if (new Set(webhookTargets.map((w) => w.id)).size !== webhookTargets.length) {
       throw new HttpError(400, 'Webhook 目标 ID 无效');
     }
-    // Webhook prefix isolation (temporary, see access-policy): a manager may
-    // only submit targets whose name carries their own username prefix;
-    // targets they cannot see are preserved, never wiped by a full save.
-    const { isBossRole, canSeeWebhookTarget, webhookNameHasOwnerPrefix } = require('./access-policy');
+    // Webhook prefix isolation (temporary, see access-policy): targets belong
+    // to managers. A manager submits only their own prefixed targets; a
+    // middle submits only subordinate managers' targets. Targets outside the
+    // actor's scope are preserved, never wiped by a full save.
     let mergedTargets = webhookTargets;
-    if (session && !isBossRole(session.role)) {
+    if (session && !boss) {
       for (const target of webhookTargets) {
-        if (!webhookNameHasOwnerPrefix(target.name, session.username)) {
-          throw new HttpError(400, `Webhook 名称必须以你的用户名作前缀（例如 ${session.username}-目标名）`);
+        const owner = webhookOwnerUsername(target, users);
+        if (!owner || !canAccessManagerScope(session, owner, users)) {
+          const exampleOwner = session.role === 'manager' ? session.username : '管理者用户名';
+          throw new HttpError(400, `Webhook 名称必须以作用域内管理者用户名作前缀（例如 ${exampleOwner}-目标名）`);
         }
         const old = oldTargets.get(target.id);
-        if (old && !canSeeWebhookTarget(session, old)) {
-          throw new HttpError(403, '无权修改他人的 Webhook 目标');
+        if (old && !canSeeWebhookTarget(session, old, users)) {
+          throw new HttpError(403, '无权修改作用域外的 Webhook 目标');
         }
       }
       const submittedIds = new Set(webhookTargets.map((w) => w.id));
       const preserved = previous.webhookTargets.filter(
-        (w) => !submittedIds.has(w.id) && !canSeeWebhookTarget(session, w),
+        (w) => !submittedIds.has(w.id) && !canSeeWebhookTarget(session, w, users),
       );
       mergedTargets = [...preserved, ...webhookTargets];
     }
@@ -364,9 +384,11 @@ async function saveBotConfig(body, session) {
   });
 }
 
-function countAdminUsers(users) {
-  return (users?.users || []).filter((user) => !user.disabled && (user.role === 'admin' || user.role === 'root')).length;
+function countBossUsers(users) {
+  return (users?.users || []).filter((user) => !user.disabled && (user.role === 'boss' || user.role === 'root')).length;
 }
+
+const countAdminUsers = countBossUsers;
 
 function needsSetup(users) {
   const accounts = require('./accounts-db');
@@ -375,7 +397,7 @@ function needsSetup(users) {
     return false;
   }
   const list = users?.users || [];
-  if (countAdminUsers(users) > 0) {
+  if (countBossUsers(users) > 0) {
     accounts.setMeta('setup_completed', '1');
     return false;
   }
@@ -412,6 +434,7 @@ module.exports = {
   readConfig,
   writeConfig,
   saveBotConfig,
+  countBossUsers,
   countAdminUsers,
   needsSetup,
 };

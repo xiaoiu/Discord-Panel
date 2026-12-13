@@ -1250,6 +1250,7 @@ a { color: inherit; }
   gap: 6px;
   flex-wrap: wrap;
 }
+.user-account-select { max-width: 150px; }
 .user-create {
   padding-top: 14px;
   border-top: 1px solid var(--line);

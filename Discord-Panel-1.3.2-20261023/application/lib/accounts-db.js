@@ -8,12 +8,39 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { PRIVATE_DIR, USERS_FILE } = require('./paths');
+const { normalizeRole } = require('./access-policy');
 
 const ACCOUNTS_DB_FILE = path.join(PRIVATE_DIR, 'accounts.sqlite');
 const PASSWORD_HISTORY_LIMIT = 5;
 
 let db;
 let txDepth = 0;
+
+function migrateHierarchyRolesInDb(conn) {
+  // Idempotent legacy migration: admin->boss, operator->middle,
+  // manager->manager. Unknown legacy values fall back to manager rather than
+  // being elevated. Only managers may carry a supervisor (their middle).
+  conn.exec(`
+    UPDATE users SET role = CASE lower(role)
+      WHEN 'admin' THEN 'boss'
+      WHEN 'operator' THEN 'middle'
+      WHEN 'manager' THEN 'manager'
+      WHEN 'boss' THEN 'boss'
+      WHEN 'middle' THEN 'middle'
+      WHEN 'root' THEN 'root'
+      ELSE 'manager'
+    END;
+    UPDATE users SET supervisor_username = NULL WHERE role != 'manager';
+    UPDATE users SET supervisor_username = NULL
+      WHERE role = 'manager'
+        AND supervisor_username IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM users AS supervisor
+          WHERE lower(supervisor.username) = lower(users.supervisor_username)
+            AND supervisor.role = 'middle'
+        );
+  `);
+}
 
 function ensureDbPermissions(file) {
   for (const f of [file, `${file}-wal`, `${file}-shm`]) {
@@ -41,6 +68,7 @@ function openAccountsDb() {
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
         role TEXT NOT NULL,
+        supervisor_username TEXT,
         disabled INTEGER NOT NULL DEFAULT 0,
         hidden INTEGER NOT NULL DEFAULT 0,
         password_hash TEXT NOT NULL DEFAULT '',
@@ -103,6 +131,10 @@ function openAccountsDb() {
     if (!userCols.includes('login_verifier')) {
       db.exec('ALTER TABLE users ADD COLUMN login_verifier TEXT');
     }
+    if (!userCols.includes('supervisor_username')) {
+      db.exec('ALTER TABLE users ADD COLUMN supervisor_username TEXT');
+    }
+    migrateHierarchyRolesInDb(db);
 
     const histCols = db.prepare('PRAGMA table_info(password_history)').all().map((c) => c.name);
     if (!histCols.includes('login_salt')) {
@@ -148,7 +180,8 @@ function rowToUser(row) {
   return {
     id: row.id,
     username: row.username,
-    role: row.role,
+    role: normalizeRole(row.role),
+    supervisorUsername: normalizeRole(row.role) === 'manager' ? (row.supervisor_username || null) : null,
     disabled: Boolean(row.hidden ? 0 : row.disabled),
     hidden: Boolean(row.hidden),
     passwordHash: row.password_hash,
@@ -175,15 +208,17 @@ function getUserById(id) {
   return row ? rowToUser(row) : null;
 }
 
-function createUser({ username, role, passwordHash, disabled = false, hidden = false, createdAt, id, loginSalt, loginVerifier }) {
+function createUser({ username, role, supervisorUsername = null, passwordHash, disabled = false, hidden = false, createdAt, id, loginSalt, loginVerifier }) {
   return runInTransaction(() => {
     const now = createdAt || new Date().toISOString();
     const userId = id || uuid();
-    getDb().prepare(`INSERT INTO users (id, username, role, disabled, hidden, password_hash, login_salt, login_verifier, created_at, updated_at, password_changed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    const normalizedRole = normalizeRole(role);
+    getDb().prepare(`INSERT INTO users (id, username, role, supervisor_username, disabled, hidden, password_hash, login_salt, login_verifier, created_at, updated_at, password_changed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       userId,
       username,
-      role,
+      normalizedRole,
+      normalizedRole === 'manager' ? (supervisorUsername || null) : null,
       disabled ? 1 : 0,
       hidden ? 1 : 0,
       passwordHash || '',
@@ -202,8 +237,12 @@ function updateUser(username, patch) {
     const user = getUser(username);
     if (!user) return null;
     const now = new Date().toISOString();
+    const nextRole = normalizeRole(patch.role !== undefined ? patch.role : user.role);
     const next = {
-      role: patch.role !== undefined ? patch.role : user.role,
+      role: nextRole,
+      supervisorUsername: nextRole === 'manager'
+        ? (patch.supervisorUsername !== undefined ? (patch.supervisorUsername || null) : user.supervisorUsername)
+        : null,
       disabled: patch.disabled !== undefined ? Boolean(patch.disabled) : user.disabled,
       hidden: patch.hidden !== undefined ? Boolean(patch.hidden) : Boolean(user.hidden),
       passwordHash: patch.passwordHash !== undefined ? patch.passwordHash : user.passwordHash,
@@ -212,8 +251,9 @@ function updateUser(username, patch) {
       passwordChangedAt: (patch.passwordHash !== undefined || patch.loginVerifier !== undefined) ? now : user.passwordChangedAt,
       updatedAt: now,
     };
-    getDb().prepare('UPDATE users SET role=?, disabled=?, hidden=?, password_hash=?, login_salt=?, login_verifier=?, updated_at=?, password_changed_at=? WHERE id=?').run(
+    getDb().prepare('UPDATE users SET role=?, supervisor_username=?, disabled=?, hidden=?, password_hash=?, login_salt=?, login_verifier=?, updated_at=?, password_changed_at=? WHERE id=?').run(
       next.role,
+      next.supervisorUsername,
       next.disabled ? 1 : 0,
       next.hidden ? 1 : 0,
       next.passwordHash,
@@ -305,12 +345,22 @@ function audit({ actor, action, target, ip, detail, result = 'ok' }) {
   );
 }
 
-function listAuditLog({ limit = 50, beforeId } = {}) {
+function listAuditLog({ limit = 50, beforeId, visibleUsernames = null } = {}) {
   const safeLimit = Number.isInteger(limit) && limit >= 1 && limit <= 200 ? limit : 50;
   const hasBefore = Number.isInteger(beforeId) && beforeId > 0;
+  const scoped = Array.isArray(visibleUsernames);
+  const scopeKeys = scoped
+    ? [...new Set(visibleUsernames.map((name) => String(name || '').trim().toLowerCase()).filter(Boolean))]
+    : [];
+  if (scoped && scopeKeys.length === 0) return [];
+  const scopeClause = scoped
+    ? ` AND (lower(COALESCE(actor, '')) IN (${scopeKeys.map(() => '?').join(', ')})
+        OR lower(COALESCE(target, '')) IN (${scopeKeys.map(() => '?').join(', ')}))`
+    : '';
+  const scopeParams = scoped ? [...scopeKeys, ...scopeKeys] : [];
   const rows = hasBefore
-    ? getDb().prepare('SELECT * FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT ?').all(beforeId, safeLimit)
-    : getDb().prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').all(safeLimit);
+    ? getDb().prepare(`SELECT * FROM audit_log WHERE id < ?${scopeClause} ORDER BY id DESC LIMIT ?`).all(beforeId, ...scopeParams, safeLimit)
+    : getDb().prepare(`SELECT * FROM audit_log WHERE 1 = 1${scopeClause} ORDER BY id DESC LIMIT ?`).all(...scopeParams, safeLimit);
   return rows.map((r) => ({
     id: r.id,
     ts: r.ts,
@@ -379,19 +429,24 @@ function setMeta(key, value) {
 }
 
 /**
- * SEC-14: Ensure initial_admin_id in SQLite meta consistently points to the earliest active admin.
+ * SEC-14: Ensure the initial BOSS identity consistently points to the
+ * earliest active boss. The legacy meta key is retained for compatibility
+ * and mirrored to initial_boss_id.
  */
-function ensureInitialAdminIdentityInDb() {
+function ensureInitialBossIdentityInDb() {
   return runInTransaction(() => {
-    const existingId = getMeta('initial_admin_id');
+    migrateHierarchyRolesInDb(getDb());
+    const existingId = getMeta('initial_boss_id') || getMeta('initial_admin_id');
     if (existingId) {
       const existingUser = getUserById(existingId);
-      if (existingUser && existingUser.role === 'admin' && !existingUser.disabled) {
-        return { initialAdmin: existingUser, changed: false };
+      if (existingUser && existingUser.role === 'boss' && !existingUser.disabled) {
+        setMeta('initial_boss_id', existingUser.id);
+        setMeta('initial_admin_id', existingUser.id);
+        return { initialBoss: existingUser, initialAdmin: existingUser, changed: false };
       }
     }
     const candidates = listUsers()
-      .filter((u) => u.role === 'admin' && !u.disabled)
+      .filter((u) => u.role === 'boss' && !u.disabled)
       .sort((a, b) => {
         const at = Date.parse(a.createdAt || '');
         const bt = Date.parse(b.createdAt || '');
@@ -400,10 +455,11 @@ function ensureInitialAdminIdentityInDb() {
         return aTime - bTime;
       });
     const first = candidates[0] || null;
-    if (!first) return { initialAdmin: null, changed: false };
+    if (!first) return { initialBoss: null, initialAdmin: null, changed: false };
+    setMeta('initial_boss_id', first.id);
     setMeta('initial_admin_id', first.id);
     setMeta('setup_completed', '1');
-    return { initialAdmin: first, changed: true };
+    return { initialBoss: first, initialAdmin: first, changed: true };
   });
 }
 
@@ -435,7 +491,10 @@ function migrateFromJson() {
       const created = createUser({
         id: typeof u.id === 'string' && u.id ? u.id : uuid(),
         username: String(u.username),
-        role: u.role === 'root' ? 'root' : u.role === 'admin' ? 'admin' : u.role === 'manager' ? 'manager' : 'operator',
+        role: normalizeRole(u.role),
+        supervisorUsername: normalizeRole(u.role) === 'manager'
+          ? (u.supervisorUsername || u.middleUsername || u.supervisor || null)
+          : null,
         passwordHash: u.passwordHash || '',
         loginSalt: u.loginSalt || null,
         loginVerifier: u.loginVerifier || null,
@@ -452,23 +511,49 @@ function migrateFromJson() {
       );
       n += 1;
     }
-    if (data.initialAdminId) setMeta('initial_admin_id', data.initialAdminId);
+    const initialBossId = data.initialBossId || data.initialAdminId;
+    if (initialBossId) {
+      setMeta('initial_boss_id', initialBossId);
+      setMeta('initial_admin_id', initialBossId);
+    }
     if (n > 0) setMeta('setup_completed', '1');
     try {
       fs.renameSync(USERS_FILE, `${USERS_FILE}.migrated-${Date.now()}`);
     } catch { /* leave in place */ }
     setMeta('migrated_from_json', '1');
-    ensureInitialAdminIdentityInDb();
+    migrateHierarchyRolesInDb(getDb());
+    ensureInitialBossIdentityInDb();
     return n;
   });
 }
 
+function getInitialBossId() {
+  return getMeta('initial_boss_id') || getMeta('initial_admin_id');
+}
+
+function setInitialBossId(id) {
+  setMeta('initial_boss_id', id);
+  setMeta('initial_admin_id', id);
+}
+
+// Compatibility aliases for older callers/data.
 function getInitialAdminId() {
-  return getMeta('initial_admin_id');
+  return getInitialBossId();
 }
 
 function setInitialAdminId(id) {
-  setMeta('initial_admin_id', id);
+  setInitialBossId(id);
+}
+
+function ensureInitialAdminIdentityInDb() {
+  return ensureInitialBossIdentityInDb();
+}
+
+function clearSupervisorForSubordinates(middleUsername) {
+  const info = getDb().prepare(
+    "UPDATE users SET supervisor_username = NULL, updated_at = ? WHERE role = 'manager' AND lower(COALESCE(supervisor_username, '')) = lower(?)",
+  ).run(new Date().toISOString(), String(middleUsername || ''));
+  return Number(info?.changes || 0);
 }
 
 module.exports = {
@@ -498,8 +583,13 @@ module.exports = {
   consumeRootEnvelopeAtomically,
   getMeta,
   setMeta,
+  migrateHierarchyRolesInDb,
+  ensureInitialBossIdentityInDb,
   ensureInitialAdminIdentityInDb,
   migrateFromJson,
+  getInitialBossId,
+  setInitialBossId,
   getInitialAdminId,
   setInitialAdminId,
+  clearSupervisorForSubordinates,
 };

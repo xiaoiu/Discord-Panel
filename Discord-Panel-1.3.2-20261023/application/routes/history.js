@@ -1,9 +1,14 @@
 'use strict';
 const { HttpError, json } = require('../lib/http-util');
-const { getHistoryDb, readConfig, isSnowflake } = require('../lib/store');
+const { getHistoryDb, readConfig, readUsers, isSnowflake } = require('../lib/store');
 const { requireSession } = require('../lib/session');
-const { isBoss } = require('../lib/routing-core');
-const { canAccessChannel } = require('../lib/access-policy');
+const {
+  isBossRole,
+  isMiddleRole,
+  isManagerRole,
+  managerScopeKeys,
+  canAccessChannel,
+} = require('../lib/access-policy');
 
 function encodeHistoryCursor(row) {
   return Buffer.from(JSON.stringify([row.created_at, row.message_id])).toString('base64url');
@@ -22,45 +27,41 @@ function decodeHistoryCursor(cursor) {
   }
 }
 
-function buildRoleScopeSql(session) {
-  if (isBoss(session.role)) {
+function buildRoleScopeSql(session, users) {
+  if (isBossRole(session.role)) {
     return { clause: '', params: [] };
   }
-  if (session.role === 'manager') {
-    const me = String(session.username || '').toLowerCase();
-    return {
-      clause: ` AND (
-        ((routing_manager IS NULL OR routing_manager = '') AND COALESCE(conflict_flag, 0) = 0 AND COALESCE(conflict_status, 'none') != 'pending')
-        OR lower(COALESCE(routing_manager, '')) = ?
-        OR EXISTS (
-          SELECT 1 FROM json_each(
-            CASE WHEN json_valid(conflict_managers_json) THEN conflict_managers_json ELSE '[]' END
-          )
-          WHERE lower(CAST(value AS TEXT)) = ?
-        )
-      )`,
-      params: [me, me],
-    };
+  const scope = [...(managerScopeKeys(session, users) || [])];
+  if (scope.length === 0) {
+    return { clause: ' AND 1 = 0', params: [] };
   }
-  // operator (read-only): public unassigned & non-conflicted messages only
+  const placeholders = scope.map(() => '?').join(', ');
+  // Conservative hierarchy rule: unassigned messages are BOSS-only. A manager
+  // sees their own routed/conflicted messages; a middle sees subordinate
+  // managers' routed/conflicted messages.
   return {
-    clause: ` AND (routing_manager IS NULL OR routing_manager = '')
-      AND COALESCE(conflict_flag, 0) = 0
-      AND COALESCE(conflict_status, 'none') != 'pending'`,
-    params: [],
+    clause: ` AND (
+      lower(COALESCE(routing_manager, '')) IN (${placeholders})
+      OR EXISTS (
+        SELECT 1 FROM json_each(
+          CASE WHEN json_valid(conflict_managers_json) THEN conflict_managers_json ELSE '[]' END
+        )
+        WHERE lower(CAST(value AS TEXT)) IN (${placeholders})
+      )
+    )`,
+    params: [...scope, ...scope],
   };
 }
 
 async function routeHistory(method, pathname, req, res, url) {
   if (!pathname.startsWith('/api/history')) return false;
   const session = await requireSession(req);
-  // Temporary rule: operators have no history access; boss queries all
-  // channels, managers only config-registered channels (see access-policy).
-  if (!isBoss(session.role) && session.role !== 'manager') {
+  if (!isBossRole(session.role) && !isMiddleRole(session.role) && !isManagerRole(session.role)) {
     throw new HttpError(403, '当前账户无权查询消息历史');
   }
   const historyDb = getHistoryDb();
-  const scope = buildRoleScopeSql(session);
+  const users = await readUsers();
+  const scope = buildRoleScopeSql(session, users.users);
 
   if (method === 'GET' && pathname === '/api/history/channels') {
     const guildId = String(url.searchParams.get('guildId') || '');
@@ -124,7 +125,7 @@ async function routeHistory(method, pathname, req, res, url) {
         )
         .all(guildId, channelId, ...scope.params);
 
-    const isOperator = !isBoss(session.role) && session.role !== 'manager';
+    const redactRouting = false;
     const safeMessages = rows.map((m) => ({
       id: m.message_id,
       content: m.content || '',
@@ -137,7 +138,7 @@ async function routeHistory(method, pathname, req, res, url) {
       },
       displayName: m.display_name || m.global_name || m.username || '未知用户',
       serverNickname: m.server_nickname || null,
-      volunteerName: isOperator ? null : (m.volunteer_name || null),
+      volunteerName: redactRouting ? null : (m.volunteer_name || null),
       channelId: m.channel_id,
       parentId: m.parent_id || null,
       botMentioned: Boolean(m.bot_mentioned),
@@ -145,20 +146,20 @@ async function routeHistory(method, pathname, req, res, url) {
       receiptStatus: m.receipt_status,
       makeStatus: m.make_status,
       makeTargetCount: m.make_target_count,
-      routingManager: isOperator ? null : (m.routing_manager || null),
-      conflictFlag: isOperator ? false : Boolean(m.conflict_flag),
-      conflictStatus: isOperator ? 'none' : (m.conflict_status || 'none'),
-      conflictReason: isOperator ? null : (m.conflict_reason || null),
-      conflictManagers: isOperator ? [] : (() => {
+      routingManager: redactRouting ? null : (m.routing_manager || null),
+      conflictFlag: redactRouting ? false : Boolean(m.conflict_flag),
+      conflictStatus: redactRouting ? 'none' : (m.conflict_status || 'none'),
+      conflictReason: redactRouting ? null : (m.conflict_reason || null),
+      conflictManagers: redactRouting ? [] : (() => {
         try {
           return JSON.parse(m.conflict_managers_json || '[]');
         } catch {
           return [];
         }
       })(),
-      resolvedBy: isOperator ? null : (m.resolved_by || null),
-      resolvedManager: isOperator ? null : (m.resolved_manager || null),
-      resolvedAt: isOperator ? null : (m.resolved_at || null),
+      resolvedBy: redactRouting ? null : (m.resolved_by || null),
+      resolvedManager: redactRouting ? null : (m.resolved_manager || null),
+      resolvedAt: redactRouting ? null : (m.resolved_at || null),
       attachments: (() => {
         try {
           return JSON.parse(m.attachments_json || '[]');

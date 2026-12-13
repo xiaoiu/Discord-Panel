@@ -18,7 +18,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { PRIVATE_DIR, SNOWFLAKE } = require('./paths');
 
-const CONFLICT_REASON = 'USERID同时存在于两个管理员的名单当中，需要进一步确认是谁的';
+const CONFLICT_REASON = 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的';
 const ROUTING_KEY_FILE = process.env.PANEL_ROUTING_KEY_FILE
   || path.join(PRIVATE_DIR, 'volunteer-routing.key');
 
@@ -176,12 +176,16 @@ function decryptRoutePayload(envelopeStr, key = ensureRoutingKey()) {
 }
 
 function isBoss(role) {
-  return role === 'root' || role === 'admin';
+  return role === 'root' || role === 'boss' || role === 'admin';
 }
 
-function isManagerOrBoss(role) {
-  return role === 'root' || role === 'admin' || role === 'manager';
+function isDailyRole(role) {
+  return role === 'root' || role === 'boss' || role === 'middle' || role === 'manager'
+    || role === 'admin' || role === 'operator';
 }
+
+// Compatibility alias; the hierarchy now has boss/middle/manager daily roles.
+const isManagerOrBoss = isDailyRole;
 
 function lookupUserRouting(db, userId, keyFile = ROUTING_KEY_FILE, options = {}) {
   const uid = String(userId || '').trim();
@@ -316,6 +320,7 @@ module.exports = {
   encryptRoutePayload,
   decryptRoutePayload,
   isBoss,
+  isDailyRole,
   isManagerOrBoss,
   lookupUserRouting,
 };

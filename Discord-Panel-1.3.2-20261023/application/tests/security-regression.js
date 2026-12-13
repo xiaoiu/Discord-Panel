@@ -98,7 +98,8 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     // ---- Login, legacy downgrade blocked, malformed cookie ----
     const admin = new Client();
     const ld = await admin.login('admin', adminPw);
-    assert.strictEqual(ld.user.role, 'admin');
+    assert.strictEqual(ld.user.role, 'boss');
+    assert.strictEqual(ld.user.isInitialBoss, true);
     await new Client().expect(401, '/api/login', { method: 'POST', body: JSON.stringify({ username: 'admin', password: adminPw }) });
     await anon.expect(401, '/api/me', { headers: { Cookie: 'panel_session=%E0%A4%A' } });
     await anon.expect(401, '/api/me', { headers: { Cookie: '__proto__=x; panel_session=%' } });
@@ -118,77 +119,218 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     await admin.expect(404, '/api/users/root', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
     ok('root credential: claim once, root can sign in, root hidden & immutable');
 
-    // ---- Create managers + operator ----
-    async function mkUser(name, role, pw) {
+    // ---- Four-layer accounts: BOSS -> middle -> manager -> volunteer ----
+    async function mkUser(actor, name, role, pw, supervisorUsername = null) {
       const m = await lc.makeLoginMaterial(pw);
-      await admin.expect(201, '/api/users', { method: 'POST', body: JSON.stringify({ username: name, role, loginSalt: m.loginSalt, loginVerifier: m.loginVerifier }) });
+      return actor.expect(201, '/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: name,
+          role,
+          supervisorUsername,
+          loginSalt: m.loginSalt,
+          loginVerifier: m.loginVerifier,
+        }),
+      });
     }
-    await mkUser('mgrA', 'manager', 'ManagerA-Password-1!');
-    await mkUser('mgrB', 'manager', 'ManagerB-Password-1!');
-    await mkUser('opUser', 'operator', 'Operator-Password-1!');
-    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bad', role: 'operator', loginSalt: 'AAAA', loginVerifier: 'BBBB' }) });
-    const A = new Client(); await A.login('mgrA', 'ManagerA-Password-1!');
-    const B = new Client(); await B.login('mgrB', 'ManagerB-Password-1!');
-    const O = new Client(); await O.login('opUser', 'Operator-Password-1!');
-    ok('accounts created; malformed login material rejected (400)');
+    await mkUser(admin, 'middleA', 'middle', 'MiddleA-Password-1!');
+    await mkUser(admin, 'middleB', 'middle', 'MiddleB-Password-1!');
+    await mkUser(admin, 'mgrA', 'manager', 'ManagerA-Password-1!', 'middleA');
+    await mkUser(admin, 'mgrA2', 'manager', 'ManagerA2-Password-1!', 'middleA');
+    await mkUser(admin, 'mgrB', 'manager', 'ManagerB-Password-1!', 'middleB');
+    await mkUser(admin, 'mgrFree', 'manager', 'ManagerFree-Password-1!', null);
+    const badMat = await lc.makeLoginMaterial('Bad-Role-Password-1!');
+    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'badRole', role: 'operator', loginSalt: badMat.loginSalt, loginVerifier: badMat.loginVerifier }) });
+    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bad', role: 'manager', supervisorUsername: 'middleA', loginSalt: 'AAAA', loginVerifier: 'BBBB' }) });
+    const badSupMat = await lc.makeLoginMaterial('Bad-Supervisor-Pw-1!');
+    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'badSup', role: 'manager', supervisorUsername: 'admin', loginSalt: badSupMat.loginSalt, loginVerifier: badSupMat.loginVerifier }) });
 
-    // ---- Routing: conflict + IDOR ----
+    const MA = new Client(); await MA.login('middleA', 'MiddleA-Password-1!');
+    const MB = new Client(); await MB.login('middleB', 'MiddleB-Password-1!');
+    const A = new Client(); await A.login('mgrA', 'ManagerA-Password-1!');
+    const A2 = new Client(); await A2.login('mgrA2', 'ManagerA2-Password-1!');
+    const B = new Client(); await B.login('mgrB', 'ManagerB-Password-1!');
+    let Free = new Client(); await Free.login('mgrFree', 'ManagerFree-Password-1!');
+
+    const bossUsers = await admin.expect(200, '/api/users');
+    assert.ok(bossUsers.users.some((u) => u.username === 'mgrFree' && u.supervisorUsername === null));
+    assert.ok(bossUsers.middleManagers.some((u) => u.username === 'middleA'));
+    const maUsers = await MA.expect(200, '/api/users');
+    assert.deepStrictEqual(
+      maUsers.users.map((u) => u.username).sort(),
+      ['mgrA', 'mgrA2', 'middleA'],
+      'middle sees only self + subordinate managers; unassigned/other branch hidden',
+    );
+    await A.expect(403, '/api/users');
+    const mgrCreateMat = await lc.makeLoginMaterial('Manager-Created-Pw-1!');
+    await A.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'mgrByMgr', role: 'manager', supervisorUsername: 'middleA', loginSalt: mgrCreateMat.loginSalt, loginVerifier: mgrCreateMat.loginVerifier }) });
+    const middleEscMat = await lc.makeLoginMaterial('Middle-Escalation-Pw-1!');
+    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'middleByMiddle', role: 'middle', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
+    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bossByMiddle', role: 'boss', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
+    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'mgrCross', role: 'manager', supervisorUsername: 'middleB', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
+    await mkUser(MA, 'mgrA3', 'manager', 'ManagerA3-Password-1!', null);
+    const maUsers2 = await MA.expect(200, '/api/users');
+    assert.strictEqual(maUsers2.users.find((u) => u.username === 'mgrA3').supervisorUsername, 'middleA');
+    await MA.expect(200, '/api/users/mgrA3', { method: 'DELETE' });
+    await MA.expect(404, '/api/users/mgrB', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
+    await MA.expect(404, '/api/users/mgrFree', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
+    await MA.expect(404, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
+    await MA.expect(403, '/api/users/mgrA', { method: 'PATCH', body: JSON.stringify({ role: 'middle' }) });
+    await MA.expect(403, '/api/users/mgrA', { method: 'PATCH', body: JSON.stringify({ supervisorUsername: 'middleB' }) });
+
+    // BOSS assigns the unassigned manager; assignment revokes sessions.
+    const freeCookie = Free.cookie;
+    await admin.expect(200, '/api/users/mgrFree', { method: 'PATCH', body: JSON.stringify({ supervisorUsername: 'middleA' }) });
+    const staleFree = new Client(); staleFree.cookie = freeCookie;
+    await staleFree.expect(401, '/api/me');
+    Free = new Client();
+    const freeAssigned = await Free.login('mgrFree', 'ManagerFree-Password-1!');
+    assert.strictEqual(freeAssigned.user.supervisorUsername, 'middleA');
+    assert.ok((await MA.expect(200, '/api/users')).users.some((u) => u.username === 'mgrFree'));
+    await admin.expect(200, '/api/users/mgrFree', { method: 'PATCH', body: JSON.stringify({ supervisorUsername: null }) });
+    Free = new Client();
+    const freeUnassigned = await Free.login('mgrFree', 'ManagerFree-Password-1!');
+    assert.strictEqual(freeUnassigned.user.supervisorUsername, null);
+    assert.ok(!(await MA.expect(200, '/api/users')).users.some((u) => u.username === 'mgrFree'));
+    ok('hierarchy accounts: scoped lists, middle/manager escalation rejected, unassigned manager boss-only, assignment revokes sessions');
+
+    // ---- Routing: cross-middle conflict + same-branch conflict ----
     const UID_X = '111111111111111111';
     const UID_Y = '222222222222222222';
+    const UID_Z = '333333333333333331';
+    const UID_W = '333333333333333332';
     await A.expect(201, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_X, volunteerName: 'Vol X' }) });
     await A.expect(201, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_Y, volunteerName: 'Vol Y' }) });
     const rb = await B.expect(201, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_X, volunteerName: 'Vol X' }) });
     assert.strictEqual(rb.conflict, true);
-    await O.expect(403, '/api/routing');
+    await A2.expect(201, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_Z, volunteerName: 'Vol Z' }) });
+    const rz = await A.expect(201, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_Z, volunteerName: 'Vol Z' }) });
+    assert.strictEqual(rz.conflict, true);
+    await A.expect(201, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_W, volunteerName: 'Vol W', managerUsername: 'mgrB' }) });
+    await MA.expect(403, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: '333333333333333333', managerUsername: 'mgrB' }) });
+    await MB.expect(403, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: '333333333333333334', managerUsername: 'mgrA' }) });
     await admin.expect(400, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_X, managerUsername: 'ghost-manager' }) });
     await admin.expect(400, '/api/routing/entries', { method: 'POST', body: JSON.stringify({ userId: UID_X, managerUsername: 'mgrA', webhookTargetId: 'nope-id' }) });
 
     const rA = await A.expect(200, '/api/routing');
-    const rowsA = rA.routes;
-    const bRowInA = rowsA.find((r) => r.userId === UID_X && r.managerUsername === 'mgrB');
+    assert.ok(rA.routes.some((r) => r.userId === UID_W && r.managerUsername === 'mgrA'), 'manager entry is pinned to self');
+    const bRowInA = rA.routes.find((r) => r.userId === UID_X && r.managerUsername === 'mgrB');
     assert.ok(bRowInA, 'conflicted peer row visible to mgrA');
     await A.expect(403, `/api/routing/entries/${bRowInA.id}`, { method: 'DELETE' });
-    ok('routing: conflict detected, peer visible, operator blocked, bad manager/webhook rejected, cannot delete peer route');
+    const rMA = await MA.expect(200, '/api/routing');
+    const bRowInMA = rMA.routes.find((r) => r.userId === UID_X && r.managerUsername === 'mgrB');
+    assert.ok(bRowInMA, 'cross-branch conflict peer visible to involved middle');
+    await MA.expect(403, `/api/routing/entries/${bRowInMA.id}`, { method: 'DELETE' });
+    assert.ok(!rMA.routes.some((r) => r.managerUsername === 'mgrFree'));
+    ok('routing scope: own/subordinate rosters, conflict peer visible but not deletable cross-branch, bad manager/webhook rejected');
 
-    // Insert conflict messages straight into the shared DB (simulating the bot)
+    // Insert messages straight into the shared DB (simulating the bot).
     const hdb = new DatabaseSync(dbPath);
-    const ins = hdb.prepare(`INSERT INTO received_messages (message_id, guild_id, channel_id, created_at, user_id, content, make_status, conflict_flag, conflict_status, conflict_reason, conflict_managers_json)
-      VALUES (?, '333333333333333333', '444444444444444444', ?, ?, 'hello', 'routing_conflict', 1, 'pending', 'r', ?)`);
-    ins.run('555555555555555551', new Date().toISOString(), UID_X, JSON.stringify(['mgrA', 'mgrB']));
-    ins.run('555555555555555552', new Date().toISOString(), '999999999999999999', JSON.stringify(['mgrB', 'mgrC']));
-    hdb.prepare(`INSERT INTO received_messages (message_id, guild_id, channel_id, created_at, user_id, content, make_status) VALUES ('555555555555555553','333333333333333333','444444444444444444',?, '777777777777777777','public msg','not_mentioned')`).run(new Date().toISOString());
+    const ins = hdb.prepare(`INSERT INTO received_messages
+      (message_id, guild_id, channel_id, created_at, user_id, content, make_status, routing_manager, conflict_flag, conflict_status, conflict_reason, conflict_managers_json)
+      VALUES (?, '333333333333333333', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const nowIso = new Date().toISOString();
+    ins.run('555555555555555551', '444444444444444444', nowIso, UID_X, 'cross conflict', 'routing_conflict', null, 1, 'pending', 'r', JSON.stringify(['mgrA', 'mgrB']));
+    ins.run('555555555555555552', '444444444444444444', nowIso, '999999999999999999', 'other conflict', 'routing_conflict', null, 1, 'pending', 'r', JSON.stringify(['mgrB', 'mgrC']));
+    ins.run('555555555555555553', '444444444444444444', nowIso, '777777777777777777', 'public msg', 'not_mentioned', null, 0, 'none', null, '[]');
+    ins.run('555555555555555554', '444444444444444444', nowIso, UID_Y, 'dedicated A failed', 'dedicated_target_unavailable', 'mgrA', 0, 'none', null, '[]');
+    ins.run('555555555555555555', '444444444444444444', nowIso, '888888888888888888', 'dedicated free failed', 'dedicated_target_unavailable', 'mgrFree', 0, 'none', null, '[]');
+    ins.run('555555555555555556', '444444444444444445', nowIso, UID_Y, 'unregistered channel', 'not_mentioned', 'mgrA', 0, 'none', null, '[]');
     hdb.close();
 
-    const lst = await A.expect(200, '/api/routing');
-    assert.ok(lst.conflictMessages.every((m) => m.conflictManagers.map((x) => x.toLowerCase()).includes('mgra')));
-    assert.strictEqual(lst.conflictMessages.length, 1);
-    // IDOR: foreign message id bound to a different userId
+    const lstA = await A.expect(200, '/api/routing');
+    assert.deepStrictEqual(lstA.conflictMessages.map((m) => m.id), ['555555555555555551']);
+    const lstMA = await MA.expect(200, '/api/routing');
+    assert.deepStrictEqual(lstMA.conflictMessages.map((m) => m.id), ['555555555555555551']);
+    const lstMB = await MB.expect(200, '/api/routing');
+    assert.deepStrictEqual(
+      lstMB.conflictMessages.map((m) => m.id).sort(),
+      ['555555555555555551', '555555555555555552'],
+    );
+    // Dedicated-target alerts: manager + their middle + BOSS; unassigned
+    // manager => manager + BOSS only.
+    assert.deepStrictEqual(lstA.dedicatedTargetAlerts.map((m) => m.id), ['555555555555555554']);
+    assert.deepStrictEqual(lstMA.dedicatedTargetAlerts.map((m) => m.id), ['555555555555555554']);
+    assert.deepStrictEqual(lstMB.dedicatedTargetAlerts, []);
+    const lstFree = await Free.expect(200, '/api/routing');
+    assert.deepStrictEqual(lstFree.dedicatedTargetAlerts.map((m) => m.id), ['555555555555555555']);
+    const lstBoss = await admin.expect(200, '/api/routing');
+    assert.deepStrictEqual(
+      lstBoss.dedicatedTargetAlerts.map((m) => m.id).sort(),
+      ['555555555555555554', '555555555555555555'],
+    );
+    // IDOR: foreign message id bound to a different userId.
     await A.expect(400, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_Y, messageId: '555555555555555551', targetManager: 'mgrA' }) });
-    // manager unilaterally claiming contested ownership is refused
+    // Cross-middle conflict: neither middle may finally decide it.
+    await MA.expect(403, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_X, messageId: '555555555555555551', targetManager: 'mgrA' }) });
+    await MA.expect(403, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_X, messageId: '555555555555555551', targetManager: 'mgrB' }) });
+    await MB.expect(403, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_X, messageId: '555555555555555551', targetManager: 'mgrB' }) });
+    // Manager cannot claim contested ownership, but may yield to the peer.
     await A.expect(403, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_X, messageId: '555555555555555551', targetManager: 'mgrA' }) });
-    // manager yielding to the peer is allowed
     const yielded = await A.expect(200, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_X, messageId: '555555555555555551', targetManager: 'mgrB' }) });
     assert.strictEqual(yielded.resolvedManager, 'mgrB');
-    const afterA = await A.expect(200, '/api/routing');
-    assert.ok(!afterA.routes.some((r) => r.userId === UID_X && r.managerUsername === 'mgrA'));
-    ok('conflict resolution: msg↔user binding enforced, no unilateral claim, yield works, scoped conflict list');
+    assert.ok(!(await A.expect(200, '/api/routing')).routes.some((r) => r.userId === UID_X && r.managerUsername === 'mgrA'));
+    // Same-branch conflict: the middle may decide.
+    const sameBranch = await MA.expect(200, '/api/routing/resolve', { method: 'POST', body: JSON.stringify({ userId: UID_Z, targetManager: 'mgrA' }) });
+    assert.strictEqual(sameBranch.resolvedManager, 'mgrA');
+    assert.ok(!(await A2.expect(200, '/api/routing')).routes.some((r) => r.userId === UID_Z));
+    ok('conflicts/alerts: cross-middle boss-only, manager yield, same-branch middle decision, alert recipients scoped');
 
-    // ---- History RBAC ----
-    const cfg = { servers: [{ guildId: '333333333333333333', name: 's', channelIds: ['444444444444444444'], threadIds: [] }], webhookTargets: [] };
+    // ---- Config / Webhook scope + global settings are BOSS-only ----
+    const makeUrl = (name) => `https://hook.eu1.make.com/${name}`;
+    const cfg = {
+      servers: [{ guildId: '333333333333333333', name: 's', channelIds: ['444444444444444444'], threadIds: [] }],
+      webhookTargets: [
+        { id: 'target-a', name: 'mgrA-Main', url: makeUrl('a'), enabled: true },
+        { id: 'target-a2', name: 'mgrA2-Main', url: makeUrl('a2'), enabled: true },
+        { id: 'target-b', name: 'mgrB-Main', url: makeUrl('b'), enabled: true },
+        { id: 'target-free', name: 'mgrFree-Main', url: makeUrl('free'), enabled: true },
+        { id: 'target-legacy', name: 'Make 默认目标', url: makeUrl('legacy'), enabled: true },
+      ],
+    };
     await admin.expect(200, '/api/config', { method: 'PUT', body: JSON.stringify(cfg) });
-    const q = '/api/history?guildId=333333333333333333&channelId=444444444444444444';
-    const hAdmin = await admin.expect(200, q);
-    // Lucas rule: operators have no history access; managers only query
-    // config-registered channels; boss queries everything.
-    await O.expect(403, q);
-    const hMgrB = await B.expect(200, q);
-    await B.expect(403, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
-    await admin.expect(200, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
-    assert.ok(hAdmin.messages.length >= 3);
-    assert.ok(hMgrB.messages.some((m) => m.id === '555555555555555552'));
-    ok('history RBAC: operator blocked; manager registered channels only; boss all');
+    assert.deepStrictEqual((await A.expect(200, '/api/config')).webhookTargets.map((w) => w.id), ['target-a']);
+    assert.deepStrictEqual((await MA.expect(200, '/api/config')).webhookTargets.map((w) => w.id), ['target-a', 'target-a2']);
+    assert.deepStrictEqual((await MB.expect(200, '/api/config')).webhookTargets.map((w) => w.id), ['target-b']);
+    assert.deepStrictEqual((await Free.expect(200, '/api/config')).webhookTargets.map((w) => w.id), ['target-free']);
+    assert.strictEqual((await admin.expect(200, '/api/config')).webhookTargets.length, 5);
+    const maCfg = await MA.expect(200, '/api/config');
+    maCfg.webhookTargets[0].name = 'mgrA-Renamed';
+    await MA.expect(200, '/api/config', { method: 'PUT', body: JSON.stringify({ servers: maCfg.servers, webhookTargets: maCfg.webhookTargets }) });
+    const bossCfgAfter = await admin.expect(200, '/api/config');
+    assert.deepStrictEqual(
+      bossCfgAfter.webhookTargets.map((w) => w.id).sort(),
+      ['target-a', 'target-a2', 'target-b', 'target-free', 'target-legacy'],
+      'scoped save preserves out-of-scope webhook targets',
+    );
+    assert.ok(bossCfgAfter.webhookTargets.some((w) => w.name === 'mgrA-Renamed'));
+    await MA.expect(403, '/api/config', { method: 'PUT', body: JSON.stringify({ servers: [], webhookTargets: maCfg.webhookTargets }) });
+    await MA.expect(403, '/api/security-mode', { method: 'POST', body: JSON.stringify({ dryRun: true }) });
+    await A.expect(403, '/api/message-language', { method: 'POST', body: JSON.stringify({ messageLanguage: 'en' }) });
+    ok('webhook/config scope: prefix ownership by manager, middle subordinate only, scoped save preserves others, global settings boss-only');
 
-    // ---- Audit hardening ----
+    // ---- History scope ----
+    const q = '/api/history?guildId=333333333333333333&channelId=444444444444444444';
+    const ids = (data) => data.messages.map((m) => m.id).sort();
+    assert.deepStrictEqual(ids(await admin.expect(200, q)), [
+      '555555555555555551', '555555555555555552', '555555555555555553',
+      '555555555555555554', '555555555555555555',
+    ]);
+    assert.deepStrictEqual(ids(await A.expect(200, q)), ['555555555555555551', '555555555555555554']);
+    assert.deepStrictEqual(ids(await MA.expect(200, q)), ['555555555555555551', '555555555555555554']);
+    assert.deepStrictEqual(ids(await B.expect(200, q)), ['555555555555555551', '555555555555555552']);
+    assert.deepStrictEqual(ids(await MB.expect(200, q)), ['555555555555555551', '555555555555555552']);
+    assert.deepStrictEqual(ids(await Free.expect(200, q)), ['555555555555555555']);
+    await B.expect(403, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
+    await MA.expect(403, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
+    await admin.expect(200, '/api/history?guildId=333333333333333333&channelId=444444444444444445');
+    const bossChannels = await admin.expect(200, '/api/history/channels?guildId=333333333333333333');
+    assert.ok(bossChannels.channels.some((c) => c.id === '444444444444444445'));
+    const aChannels = await A.expect(200, '/api/history/channels?guildId=333333333333333333');
+    assert.ok(!aChannels.channels.some((c) => c.id === '444444444444444445'));
+    ok('history scope: boss all incl. unassigned/unregistered; manager own, middle subordinate branch only');
+
+    // ---- Audit / password history / status scope ----
     const aud = await admin.expect(200, '/api/audit?limit=-1');
     assert.ok(aud.events.length <= 200);
     await admin.expect(400, '/api/audit?beforeId=abc');
@@ -196,8 +338,31 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     const aud2 = await admin.expect(200, '/api/audit?limit=5');
     assert.ok(aud2.events.some((e) => e.action === 'manual.auth.login'));
     assert.ok(!aud2.events.some((e) => e.action === 'auth.login' && e.detail?.note === 'spoof'));
-    await O.expect(403, '/api/audit');
-    ok('audit: limit clamped, bad cursor 400, manual events namespaced, non-admin 403');
+    const maAudit = await MA.expect(200, '/api/audit?limit=200');
+    const maScope = new Set(['middlea', 'mgra', 'mgra2']);
+    assert.ok(maAudit.events.every((e) => maScope.has(String(e.actor || '').toLowerCase()) || maScope.has(String(e.target || '').toLowerCase())));
+    const aAudit = await A.expect(200, '/api/audit?limit=200');
+    assert.ok(aAudit.events.every((e) => String(e.actor || '').toLowerCase() === 'mgra' || String(e.target || '').toLowerCase() === 'mgra'));
+    await A.expect(403, '/api/audit', { method: 'POST', body: JSON.stringify({ action: 'note', target: 'mgrB' }) });
+    await MA.expect(403, '/api/audit', { method: 'POST', body: JSON.stringify({ action: 'note', target: 'mgrB' }) });
+    await MA.expect(200, '/api/password-history?username=mgrA');
+    await MA.expect(403, '/api/password-history?username=mgrB');
+    await A.expect(403, '/api/password-history?username=mgrB');
+    const bossStatus = await admin.expect(200, '/api/status');
+    const maStatus = await MA.expect(200, '/api/status');
+    const aStatus = await A.expect(200, '/api/status');
+    assert.strictEqual(bossStatus.userCount, 7);
+    assert.strictEqual(maStatus.userCount, 3);
+    assert.strictEqual(aStatus.userCount, 1);
+    assert.strictEqual(bossStatus.webhookTargetCount, 5);
+    assert.strictEqual(maStatus.webhookTargetCount, 2);
+    assert.strictEqual(aStatus.webhookTargetCount, 1);
+    assert.strictEqual(bossStatus.archivedMessageCount, 6);
+    assert.strictEqual(maStatus.archivedMessageCount, 3);
+    assert.strictEqual(aStatus.archivedMessageCount, 3);
+    assert.strictEqual(bossStatus.pendingConflictCount, 1);
+    assert.strictEqual(maStatus.pendingConflictCount, 0);
+    ok('audit/password-history/status scoped by hierarchy; manual audit namespaced and target-scoped');
 
     // ---- xlsx ----
     const tpl = await admin.raw('/api/routing/template.xlsx?lang=en');
@@ -205,15 +370,17 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     const good = tpl.data;
     const imp = await admin.expect(200, '/api/routing/import', { method: 'POST', body: JSON.stringify({ filename: 'a.xlsx', base64: good.toString('base64'), defaultManager: 'mgrA' }) });
     assert.ok(imp.imported >= 1);
+    const crossImp = await MB.expect(200, '/api/routing/import', { method: 'POST', body: JSON.stringify({ filename: 'a.xlsx', base64: good.toString('base64'), defaultManager: 'mgrB' }) });
+    assert.strictEqual(crossImp.imported, 0, 'middle cannot import rows assigned to another branch');
+    assert.ok(crossImp.skipped >= 1);
     await admin.expect(400, '/api/routing/import', { method: 'POST', body: JSON.stringify({ filename: 'a.xlsx', base64: Buffer.from('this is not a zip file at all').toString('base64') }) });
     await admin.expect(400, '/api/routing/import', { method: 'POST', body: JSON.stringify({ filename: 'a.exe', base64: good.toString('base64') }) });
-    // crafted central directory declaring a huge uncompressed size (zip bomb shape)
     const bomb = Buffer.from(good);
     const eocd = bomb.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
     const cdOff = bomb.readUInt32LE(eocd + 16);
     bomb.writeUInt32LE(0x7fffffff, cdOff + 24);
     await admin.expect(400, '/api/routing/import', { method: 'POST', body: JSON.stringify({ filename: 'bomb.xlsx', base64: bomb.toString('base64') }) });
-    ok('xlsx: template imports; non-zip / wrong ext / oversized-uncompressed rejected (400)');
+    ok('xlsx: template imports in scope; cross-branch rows skipped; non-zip / wrong ext / oversized-uncompressed rejected (400)');
 
     // ---- Password change: history reuse, session rotation ----
     const oldCookie = A.cookie;
@@ -241,15 +408,27 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     assert.strictEqual(reuse2.status, 400, 'reusing an OLD password (different salt) must be rejected');
     ok('password change: old-password reuse blocked across salts, wrong current => 403 (no logout), old session revoked');
 
-    // ---- Admin reset revokes target sessions ----
+    // ---- BOSS reset + supervisor change revokes target sessions ----
     const Bcookie = B.cookie;
     const bm = await lc.makeLoginMaterial('ManagerB-Reset-Pw-3!');
-    await admin.expect(200, '/api/users/mgrB', { method: 'PATCH', body: JSON.stringify({ loginSalt: bm.loginSalt, loginVerifier: bm.loginVerifier, role: 'operator' }) });
+    await admin.expect(200, '/api/users/mgrB', { method: 'PATCH', body: JSON.stringify({ loginSalt: bm.loginSalt, loginVerifier: bm.loginVerifier, role: 'manager', supervisorUsername: 'middleA' }) });
     const staleB = new Client(); staleB.cookie = Bcookie;
     await staleB.expect(401, '/api/me');
     const bNew = new Client(); const bl = await bNew.login('mgrB', 'ManagerB-Reset-Pw-3!');
-    assert.strictEqual(bl.user.role, 'operator');
-    ok('admin reset: password + role both applied, target sessions revoked');
+    assert.strictEqual(bl.user.role, 'manager');
+    assert.strictEqual(bl.user.supervisorUsername, 'middleA');
+
+    // Last/initial BOSS protection and role-change session revocation.
+    await mkUser(admin, 'boss2', 'boss', 'Second-Boss-Password-1!');
+    const Boss2 = new Client(); await Boss2.login('boss2', 'Second-Boss-Password-1!');
+    const boss2Cookie = Boss2.cookie;
+    await admin.expect(200, '/api/users/boss2', { method: 'PATCH', body: JSON.stringify({ role: 'middle' }) });
+    const staleBoss2 = new Client(); staleBoss2.cookie = boss2Cookie;
+    await staleBoss2.expect(401, '/api/me');
+    await admin.expect(400, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ role: 'middle' }) });
+    await admin.expect(400, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
+    await admin.expect(400, '/api/users/admin', { method: 'DELETE' });
+    ok('boss reset/supervisor change applied with session revocation; initial/last boss protected');
 
     // ---- Challenge pool / rate limiting ----
     let limited = false;

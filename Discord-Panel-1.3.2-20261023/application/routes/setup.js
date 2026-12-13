@@ -126,7 +126,7 @@ async function handleSetupComplete(req, res, setupRequired) {
       }
       const created = accounts.createUser({
         username,
-        role: 'admin',
+        role: 'boss',
         passwordHash: '',
         loginSalt,
         loginVerifier,
@@ -136,7 +136,7 @@ async function handleSetupComplete(req, res, setupRequired) {
       accounts.recordPasswordHistory(created.id, username, loginVerifier, 'setup', loginSalt);
       ensureServerEccKey();
       createRootCredential(loginVerifier);
-      accounts.setInitialAdminId(created.id);
+      accounts.setInitialBossId(created.id);
       accounts.setMeta('setup_completed', '1');
       accounts.audit({ actor: username, action: 'setup.complete', target: username, ip, detail: { dbPath } });
     });

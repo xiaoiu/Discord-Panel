@@ -4,6 +4,7 @@ const { MESSAGE_LANGUAGE_MODES, normalizeMessageLanguage } = require('../lib/pat
 const {
   withConfigLock,
   readConfig,
+  readUsers,
   writeConfig,
   sanitizeConfig,
   saveBotConfig,
@@ -11,7 +12,8 @@ const {
 const accounts = require('../lib/accounts-db');
 const {
   requireSession,
-  requireConfigManager,
+  requireBoss,
+  requireDailyRole,
   checkCsrf,
   clientIp,
 } = require('../lib/session');
@@ -23,13 +25,13 @@ async function routeConfig(method, pathname, req, res) {
   const ip = clientIp(req);
 
   if (method === 'GET' && pathname === '/api/config') {
-    const config = await readConfig();
-    return json(res, 200, sanitizeConfig(config, session));
+    const [config, users] = await Promise.all([readConfig(), readUsers()]);
+    return json(res, 200, sanitizeConfig(config, session, users.users));
   }
 
   if (method === 'POST' && pathname === '/api/message-language') {
     checkCsrf(req, session);
-    requireConfigManager(session);
+    requireBoss(session);
     const body = await readBody(req, 16 * 1024);
     const messageLanguage = String(body.messageLanguage || '');
     if (!MESSAGE_LANGUAGE_MODES.has(messageLanguage)) {
@@ -61,9 +63,10 @@ async function routeConfig(method, pathname, req, res) {
 
   if (method === 'PUT' && pathname === '/api/config') {
     checkCsrf(req, session);
-    requireConfigManager(session);
+    requireDailyRole(session);
     const body = await readBody(req);
-    const result = await saveBotConfig(body, session);
+    const users = await readUsers();
+    const result = await saveBotConfig(body, session, users.users);
     if (result.changed) {
       accounts.audit({
         actor: session.username,
@@ -79,13 +82,13 @@ async function routeConfig(method, pathname, req, res) {
     return json(res, 200, {
       ok: true,
       changed: result.changed,
-      config: sanitizeConfig(result.config, session),
+      config: sanitizeConfig(result.config, session, users.users),
     });
   }
 
   if (method === 'POST' && pathname === '/api/security-mode') {
     checkCsrf(req, session);
-    requireConfigManager(session);
+    requireBoss(session);
     const body = await readBody(req, 16 * 1024);
     if (typeof body.dryRun !== 'boolean') throw new HttpError(400, '安全模式值无效');
     if (body.dryRun === false && body.confirmDisable !== true) {

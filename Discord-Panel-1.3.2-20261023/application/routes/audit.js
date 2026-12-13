@@ -1,9 +1,17 @@
 'use strict';
 const { HttpError, json, readBody } = require('../lib/http-util');
 const accounts = require('../lib/accounts-db');
+const { readUsers } = require('../lib/store');
+const {
+  isBossRole,
+  accountScopeKeys,
+  canManageUserAccount,
+  findUser,
+  usernameKey,
+} = require('../lib/access-policy');
 const {
   requireSession,
-  requireAdmin,
+  requireDailyRole,
   checkCsrf,
   clientIp,
 } = require('../lib/session');
@@ -14,18 +22,23 @@ async function routeAudit(method, pathname, req, res, url) {
   }
 
   const session = await requireSession(req);
+  requireDailyRole(session);
+  const users = await readUsers();
 
   if (pathname === '/api/password-history' && method === 'GET') {
     const target = String(url.searchParams.get('username') || session.username).trim();
-    if (target.toLowerCase() !== session.username.toLowerCase()) requireAdmin(session);
+    if (usernameKey(target) !== usernameKey(session.username)) {
+      const targetUser = findUser(users.users, target);
+      if (!targetUser || !canManageUserAccount(session, targetUser, users.users)) {
+        throw new HttpError(403, '无权查看该账号的密码轮换记录');
+      }
+    }
     return json(res, 200, {
       username: target,
       history: accounts.listPasswordHistory(target),
       limit: accounts.PASSWORD_HISTORY_LIMIT,
     });
   }
-
-  requireAdmin(session);
 
   if (pathname === '/api/audit' && method === 'GET') {
     // SEC-18: Clamp limit strictly to [1, 200] (prevents SQLite LIMIT -1 full-table dump)
@@ -40,8 +53,11 @@ async function routeAudit(method, pathname, req, res, url) {
       }
       beforeId = parsedBefore;
     }
+    const visibleUsernames = isBossRole(session.role)
+      ? null
+      : [...(accountScopeKeys(session, users.users) || [])];
     return json(res, 200, {
-      events: accounts.listAuditLog({ limit, beforeId }),
+      events: accounts.listAuditLog({ limit, beforeId, visibleUsernames }),
     });
   }
 
@@ -52,10 +68,17 @@ async function routeAudit(method, pathname, req, res, url) {
     if (!rawAction) throw new HttpError(400, '缺少操作类型');
     // SEC-18: Namespace manual annotations under `manual.` to prevent spoofing system audit events
     const safeAction = rawAction.startsWith('manual.') ? rawAction : `manual.${rawAction}`;
+    const target = String(body.target || '').slice(0, 128) || null;
+    if (target && !isBossRole(session.role)) {
+      const scope = accountScopeKeys(session, users.users);
+      if (!scope?.has(usernameKey(target))) {
+        throw new HttpError(403, '无权为作用域外账号添加审计记录');
+      }
+    }
     accounts.audit({
       actor: session.username,
       action: safeAction,
-      target: String(body.target || '').slice(0, 128) || null,
+      target,
       ip: clientIp(req),
       detail: body.detail && typeof body.detail === 'object' ? body.detail : { note: String(body.note || '') },
     });

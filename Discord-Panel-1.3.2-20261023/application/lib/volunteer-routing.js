@@ -8,6 +8,14 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const ExcelJS = require('exceljs');
 const routingCore = require('./routing-core');
+const {
+  normalizeRole,
+  isMiddleRole,
+  isManagerRole,
+  managerScopeKeys,
+  canAccessManagerScope,
+  usernameKey,
+} = require('./access-policy');
 
 const {
   CONFLICT_REASON,
@@ -268,43 +276,49 @@ function readAllRoutesDecrypted(db, key = ensureRoutingKey()) {
   });
 }
 
-function listRoutesForViewer(db, viewer) {
+function listRoutesForViewer(db, viewer, users = null) {
   const all = readAllRoutesDecrypted(db);
   if (isBoss(viewer.role)) {
     return all;
   }
-  if (viewer.role === 'manager') {
-    const me = String(viewer.username || '').toLowerCase();
-    const myConflictUserIds = new Set(
-      all
-        .filter((r) => r.conflict && r.conflictManagers.some((m) => m.toLowerCase() === me))
-        .map((r) => r.userId),
-    );
-    return all.filter(
-      (r) => r.managerUsername.toLowerCase() === me || myConflictUserIds.has(r.userId),
-    );
-  }
-  return [];
+  const scope = managerScopeKeys(viewer, users);
+  if (!scope || scope.size === 0) return [];
+  const conflictUserIds = new Set(
+    all
+      .filter((r) => r.conflict && r.conflictManagers.some((m) => scope.has(usernameKey(m))))
+      .map((r) => r.userId),
+  );
+  // The peer row of an in-scope conflict is visible so the conflict can be
+  // understood/yielded, but unrelated personnel from other branches are not.
+  return all.filter(
+    (r) => scope.has(usernameKey(r.managerUsername)) || conflictUserIds.has(r.userId),
+  );
 }
 
 function resolveCanonicalManager(rawManager, validManagers) {
   const candidate = String(rawManager || '').trim().slice(0, 64);
-  if (!candidate) throw exposedError('缺少负责管理员用户名');
+  if (!candidate) throw exposedError('缺少负责管理者用户名');
   if (validManagers instanceof Map) {
     const canonical = validManagers.get(candidate.toLowerCase());
     if (!canonical) {
-      throw exposedError('指定的负责管理员不存在或无管理权限');
+      throw exposedError('指定的负责管理者不存在或不在当前作用域内');
     }
     return canonical;
   }
   return candidate;
 }
 
-function validateWebhookTargetId(rawTargetId, validWebhookIds) {
+function validateWebhookTargetId(rawTargetId, validWebhookIds, managerUsername = null, validWebhookOwners = null) {
   const targetId = String(rawTargetId || '').trim().slice(0, 64);
   if (!targetId) return '';
   if (validWebhookIds instanceof Set && !validWebhookIds.has(targetId)) {
-    throw exposedError('指定的专属 Make 目标不存在');
+    throw exposedError('指定的专属 Make 目标不存在或不在当前作用域内');
+  }
+  if (validWebhookOwners instanceof Map && managerUsername) {
+    const owner = validWebhookOwners.get(targetId);
+    if (!owner || usernameKey(owner) !== usernameKey(managerUsername)) {
+      throw exposedError('专属 Make 目标必须属于该志愿者的负责管理者');
+    }
   }
   return targetId;
 }
@@ -318,11 +332,12 @@ function upsertVolunteerRouteCore(db, bundle, {
   actor,
   validManagers = null,
   validWebhookIds = null,
+  validWebhookOwners = null,
 }) {
   const uid = normalizeUserId(userId);
   if (!uid) throw exposedError('UserID 格式无效，需为 17–20 位 Discord 数字 ID');
   const mgr = resolveCanonicalManager(managerUsername, validManagers);
-  const whId = validateWebhookTargetId(webhookTargetId, validWebhookIds);
+  const whId = validateWebhookTargetId(webhookTargetId, validWebhookIds, mgr, validWebhookOwners);
 
   const uidHash = blindHash('uid', uid, bundle);
   const mgrHash = blindHash('mgr', mgr, bundle);
@@ -364,16 +379,14 @@ function upsertVolunteerRoute(db, params) {
   return lookupUserRouting(db, uid);
 }
 
-function deleteVolunteerRoute(db, { id, viewer }) {
+function deleteVolunteerRoute(db, { id, viewer, users = null }) {
   const all = readAllRoutesDecrypted(db);
   const target = all.find((r) => r.id === id);
   if (!target) return { deleted: false, reason: 'not_found' };
-  // SEC-04: Non-Boss managers can ONLY delete entries owned by themselves
-  if (!isBoss(viewer.role)) {
-    const me = String(viewer.username || '').toLowerCase();
-    if (target.managerUsername.toLowerCase() !== me) {
-      return { deleted: false, reason: 'forbidden' };
-    }
+  // SEC-04 + hierarchy scope: manager=own, middle=subordinate managers,
+  // boss=all. A visible conflict peer row is not deletable cross-branch.
+  if (!canAccessManagerScope(viewer, target.managerUsername, users)) {
+    return { deleted: false, reason: 'forbidden' };
   }
   db.prepare('DELETE FROM volunteer_routes WHERE id = ?').run(id);
   return { deleted: true, route: target };
@@ -397,6 +410,7 @@ async function importXlsxBuffer(db, {
   defaultManager = '',
   validManagers = null,
   validWebhookIds = null,
+  validWebhookOwners = null,
 }) {
   inspectZipSafety(buffer);
 
@@ -443,10 +457,16 @@ async function importXlsxBuffer(db, {
         continue;
       }
 
-      let managerUsername = cellText(rawMgr) || String(defaultManager || '').trim() || viewer.username;
-      if (!boss) {
+      let managerUsername = cellText(rawMgr) || String(defaultManager || '').trim();
+      if (isManagerRole(viewer.role)) {
+        // Existing manager import flow remains pinned to the manager themself.
+        managerUsername = viewer.username;
+      } else if (!managerUsername && boss) {
         managerUsername = viewer.username;
       }
+      // Middle import: the sheet/default must name a subordinate manager;
+      // validManagers is already scope-filtered by the route, so cross-branch
+      // rows are skipped by resolveCanonicalManager below.
 
       try {
         upsertVolunteerRouteCore(db, bundle, {
@@ -458,6 +478,7 @@ async function importXlsxBuffer(db, {
           actor: viewer.username,
           validManagers,
           validWebhookIds,
+          validWebhookOwners,
         });
         imported += 1;
         touchedUids.add(userId);
@@ -490,7 +511,7 @@ async function importXlsxBuffer(db, {
   };
 }
 
-async function buildTemplateXlsxBuffer(sampleManager = 'admin', locale = 'zh-CN') {
+async function buildTemplateXlsxBuffer(sampleManager = 'manager', locale = 'zh-CN') {
   const en = locale === 'en';
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(en ? 'Volunteer Roster' : '志愿者路由名单');
@@ -505,7 +526,7 @@ async function buildTemplateXlsxBuffer(sampleManager = 'admin', locale = 'zh-CN'
     : [
         { header: 'UserID', key: 'userId', width: 24 },
         { header: '志愿者姓名', key: 'volunteerName', width: 20 },
-        { header: '负责管理员', key: 'managerUsername', width: 18 },
+        { header: '负责管理者', key: 'managerUsername', width: 18 },
         { header: 'Make目标ID(可选)', key: 'webhookTargetId', width: 22 },
         { header: '备注(可选)', key: 'note', width: 28 },
       ];
@@ -531,11 +552,12 @@ function resolveConflictForRouting(db, {
   resolveRouting = true,
   viewer,
   validManagers = null,
+  users = null,
 }) {
   const uid = normalizeUserId(userId);
   if (!uid) throw exposedError('UserID 无效');
   const rawTarget = String(targetManager || '').trim();
-  if (!rawTarget) throw exposedError('请选择归属管理员');
+  if (!rawTarget) throw exposedError('请选择归属管理者');
   const target = resolveCanonicalManager(rawTarget, validManagers);
   const bundle = deriveKeyBundle(ensureRoutingKey());
 
@@ -581,16 +603,32 @@ function resolveConflictForRouting(db, {
     const targetLower = target.toLowerCase();
 
     if (!isBoss(viewer.role)) {
-      if (!candidateMap.has(me)) {
+      if (!candidateMap.has(targetLower)) {
+        throw exposedError('仅可在当前冲突涉及的管理者之间确认归属', 400);
+      }
+      const scope = managerScopeKeys(viewer, users);
+      const candidatesInScope = [...candidateMap.keys()]
+        .filter((candidate) => scope?.has(candidate));
+      if (candidatesInScope.length === 0) {
         throw exposedError('无权裁决与您无关的冲突记录', 403);
       }
-      if (!candidateMap.has(targetLower)) {
-        throw exposedError('仅可在当前冲突涉及的管理员之间确认归属', 400);
-      }
-      // SEC-04: Middle-tier manager can yield ownership to the peer manager,
-      // but cannot unilaterally claim contested ownership and wipe another manager's roster.
-      if (candidateMap.size > 1 && targetLower === me) {
-        throw exposedError('中层管理员仅可将冲突归属让渡给对方；如需裁决归入本人名下并移除对方记录，请由管理员（BOSS）确认', 403);
+      if (isManagerRole(viewer.role)) {
+        if (!candidateMap.has(me)) {
+          throw exposedError('无权裁决与您无关的冲突记录', 403);
+        }
+        // SEC-04: a manager may yield ownership to the peer, but cannot
+        // unilaterally claim contested ownership and wipe the peer's roster.
+        if (candidateMap.size > 1 && targetLower === me) {
+          throw exposedError('管理者仅可将冲突归属让渡给对方；如需裁决归入本人名下，请由中层或 BOSS 确认', 403);
+        }
+      } else if (isMiddleRole(viewer.role)) {
+        const allCandidatesInScope = [...candidateMap.keys()]
+          .every((candidate) => scope?.has(candidate));
+        if (!allCandidatesInScope) {
+          throw exposedError('跨中层冲突仅可由 BOSS 最终裁决', 403);
+        }
+      } else {
+        throw exposedError('无权裁决冲突记录', 403);
       }
     }
 
@@ -646,7 +684,9 @@ function resolveConflictForRouting(db, {
           `SELECT COUNT(*) AS cnt FROM volunteer_routes WHERE user_id_hash IN (${uidPlaceholders})`,
         ).get(...(uidV1 ? [uidV2, uidV1] : [uidV2]));
         if (Number(remaining?.cnt || 0) === 0) {
-          const prevRoute = routing.routes?.[0];
+          const prevRoute = routing.routes?.find(
+            (route) => usernameKey(route.managerUsername) === targetLower,
+          ) || routing.routes?.[0];
           upsertVolunteerRouteCore(db, bundle, {
             userId: uid,
             volunteerName: prevRoute?.volunteerName || '',

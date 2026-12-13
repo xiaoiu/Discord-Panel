@@ -68,7 +68,7 @@ async function routeAuth(method, pathname, req, res) {
       const fresh = await require('../lib/store').readUsers();
       const { id, session, maxAge } = createSession(upgraded || user, fresh);
       return json(res, 200, {
-        user: { ...clientUser(upgraded || user), isInitialAdmin: session.isInitialAdmin },
+        user: { ...clientUser(upgraded || user), isInitialBoss: session.isInitialBoss, isInitialAdmin: session.isInitialAdmin },
         csrf: session.csrf,
       }, {
         'Set-Cookie': buildSessionCookie(id, maxAge, req),
@@ -95,7 +95,7 @@ async function routeAuth(method, pathname, req, res) {
     const users = await require('../lib/store').readUsers();
     const { id, session, maxAge } = createSession(result.user, users);
     return json(res, 200, {
-      user: { ...clientUser(result.user), isInitialAdmin: session.isInitialAdmin },
+      user: { ...clientUser(result.user), isInitialBoss: session.isInitialBoss, isInitialAdmin: session.isInitialAdmin },
       csrf: session.csrf,
     }, {
       'Set-Cookie': buildSessionCookie(id, maxAge, req),
@@ -112,6 +112,8 @@ async function routeAuth(method, pathname, req, res) {
       user: {
         username: session.username,
         role: session.role,
+        supervisorUsername: session.supervisorUsername || null,
+        isInitialBoss: session.isInitialBoss,
         isInitialAdmin: session.isInitialAdmin,
       },
       csrf: session.csrf,
@@ -126,17 +128,17 @@ async function routeAuth(method, pathname, req, res) {
   }
 
   if (method === 'GET' && pathname === '/api/root-bootstrap/status') {
-    if (!session.isInitialAdmin || session.role !== 'admin') {
-      throw new HttpError(403, '只有初始管理员可以领取初始凭据');
+    if (!session.isInitialAdmin || session.role !== 'boss') {
+      throw new HttpError(403, '只有初始 BOSS 可以领取初始凭据');
     }
     return json(res, 200, security.rootBootstrapStatus());
   }
 
   if (method === 'POST' && pathname === '/api/root-bootstrap/reveal') {
     checkCsrf(req, session);
-    if (!session.isInitialAdmin || session.role !== 'admin') {
+    if (!session.isInitialAdmin || session.role !== 'boss') {
       security.audit({ actor: session.username, action: 'root_credential.reveal', target: 'root', ip, result: 'denied' });
-      throw new HttpError(403, '只有初始管理员可以领取初始凭据');
+      throw new HttpError(403, '只有初始 BOSS 可以领取初始凭据');
     }
     const rateKeys = rateLimitLogin(ip, session.username);
     const body = await readBody(req, 16 * 1024);
@@ -147,7 +149,7 @@ async function routeAuth(method, pathname, req, res) {
         const eligibleLegacy = Boolean(user && !user.loginVerifier && user.passwordHash);
         if (!eligibleLegacy || !(await checkPassword(String(body.currentPassword), user.passwordHash))) {
           recordLoginFailure(ip, rateKeys, session.username);
-          throw new HttpError(403, '初始管理员当前密码不正确');
+          throw new HttpError(403, '初始 BOSS 当前密码不正确');
         }
         security.upgradeLegacyCredentials({
           username: session.username,
