@@ -3822,3 +3822,424 @@ button, input, select, textarea { letter-spacing: 0; }
 /* Keep tall first-run forms scrollable from their actual top edge. */
 .login-wrap { display: flex; align-items: center; justify-content: center; }
 .login-card, .setup-card { flex: 0 0 auto; margin: auto; }
+
+/* --------------------------------------------------------------------------
+   Volunteer Routing Workspace · unslop pass
+   Quiet dispatch desk: 4-metric status strip, asymmetric main/intake split,
+   table-aligned encrypted roster, and 3px left state rail as signature detail.
+   -------------------------------------------------------------------------- */
+.routing-context {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.routing-context span + span {
+  color: var(--ink-secondary);
+}
+.routing-context span + span::before {
+  content: '/';
+  margin-right: 8px;
+  color: var(--line-strong);
+}
+
+.routing-metrics-panel {
+  padding: 20px 24px;
+  margin-bottom: 16px;
+}
+.routing-metric-grid .metric-card {
+  min-height: 92px;
+  padding: 4px 24px;
+}
+.routing-metric-grid .metric-card:first-child {
+  padding-left: 0;
+}
+.routing-metric-grid .metric-card strong {
+  margin: 8px 0 6px;
+  font-size: 28px;
+}
+.routing-metric-grid .metric-card.is-warn strong {
+  color: var(--amber);
+}
+.routing-metric-grid .metric-card.is-danger strong {
+  color: var(--red);
+}
+
+.routing-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.routing-main {
+  min-width: 0;
+}
+.routing-aside {
+  position: sticky;
+  top: 80px;
+  min-width: 0;
+}
+
+.routing-card-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.routing-card-meta {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.routing-meta-count {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact healthy state for empty alert / conflict queues */
+.routing-queue-card.is-clear {
+  padding: 16px 24px;
+}
+.routing-queue-card.is-clear .card-heading {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+}
+.routing-queue-card.is-clear .conflict-list {
+  margin-bottom: 0;
+}
+.routing-clear-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.routing-clear-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+/* Conflict & alert cards: clean panel surface + 3px left state rail */
+.routing-workspace .conflict-list {
+  gap: 12px;
+  margin-bottom: 0;
+}
+.routing-workspace .conflict-card {
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  border-radius: 8px;
+}
+.routing-workspace .conflict-card.is-danger {
+  border-left-color: var(--red);
+}
+.routing-workspace .conflict-card-head {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.routing-workspace .conflict-card-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.routing-workspace .conflict-card-content {
+  margin: 0 0 12px;
+  padding: 12px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.routing-workspace .conflict-resolve-bar {
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.routing-workspace .conflict-resolve-controls {
+  gap: 8px;
+}
+.routing-workspace .conflict-resolve-controls select {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.routing-workspace .conflict-resolve-controls .button {
+  min-height: 36px;
+  padding: 6px 14px;
+}
+
+/* Roster search & aligned table rows */
+.routing-filter-bar {
+  margin-bottom: 12px;
+}
+.routing-filter-bar input[type="search"] {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  color: var(--ink);
+  background: var(--input-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  outline: none;
+  font-size: 14px;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+.routing-filter-bar input[type="search"]:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.routing-workspace .routing-conflict-only {
+  min-height: 32px;
+  height: auto;
+  font-size: 13px;
+}
+
+.routing-table-head {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.45fr) minmax(100px, 0.75fr) minmax(120px, 0.85fr) minmax(112px, auto);
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.routing-table-head .align-right {
+  text-align: right;
+}
+
+.routing-workspace .routing-list {
+  gap: 0;
+  margin-bottom: 0;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+  overflow: hidden;
+}
+.routing-table-head[hidden] + .routing-list {
+  border: 0;
+  border-radius: 0;
+}
+.routing-workspace .routing-row {
+  grid-template-columns: minmax(200px, 1.45fr) minmax(100px, 0.75fr) minmax(120px, 0.85fr) minmax(112px, auto);
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--panel);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  transition: background-color 160ms var(--ease-out);
+}
+.routing-workspace .routing-row:last-child {
+  border-bottom: 0;
+}
+.routing-workspace .routing-row:hover {
+  background: var(--panel-subtle);
+}
+.routing-workspace .routing-row.is-conflict {
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+.routing-workspace .routing-row.is-conflict:hover {
+  background: var(--amber-soft);
+}
+.routing-workspace .routing-row-uid {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.routing-workspace .routing-row-sub {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.routing-workspace .routing-row-actions .button {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.routing-workspace .conflict-badge {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+/* Intake sidebar toolbox */
+.routing-intake-card {
+  margin-bottom: 0;
+}
+.routing-mode-tabs {
+  display: inline-flex;
+  padding: 2px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  gap: 2px;
+}
+.routing-mode-tab {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+.routing-mode-tab:hover {
+  color: var(--ink);
+}
+.routing-mode-tab.active {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+}
+.routing-stack-form {
+  display: grid;
+  gap: 16px;
+}
+.routing-stack-form label {
+  display: grid;
+  gap: 8px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.routing-stack-form input[type="text"],
+.routing-stack-form select {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  color: var(--ink);
+  background: var(--input-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.routing-stack-form input[type="file"] {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: var(--ink-secondary);
+  background: var(--panel-subtle);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.routing-stack-form input[type="file"]:hover {
+  border-color: var(--accent);
+}
+.routing-rules-foot {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.routing-rule-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.routing-rule-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  margin-top: 6px;
+  border-radius: 50%;
+}
+.routing-rule-dot.is-amber {
+  background: var(--amber);
+}
+.routing-rule-dot.is-muted {
+  background: var(--muted-soft);
+}
+
+@media (max-width: 1120px) {
+  .routing-layout {
+    grid-template-columns: 1fr;
+  }
+  .routing-aside {
+    position: static;
+  }
+}
+@media (max-width: 780px) {
+  .routing-table-head {
+    display: none;
+  }
+  .routing-workspace .routing-list {
+    border-top: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .routing-workspace .routing-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .routing-workspace .routing-row-actions {
+    justify-content: flex-start;
+  }
+  .routing-queue-card.is-clear {
+    padding: 16px;
+  }
+}
+
+/* Accounts directory page */
+#user-admin-card .user-create {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.accounts-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.accounts-filter-bar input[type="search"],
+.accounts-filter-bar select {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  color: var(--ink);
+  background: var(--input-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  outline: none;
+  font-size: 14px;
+}
+.accounts-filter-bar input[type="search"]:focus,
+.accounts-filter-bar select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+@media (max-width: 700px) {
+  .accounts-filter-bar {
+    grid-template-columns: 1fr;
+  }
+  .accounts-filter-bar input[type="search"],
+  .accounts-filter-bar select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

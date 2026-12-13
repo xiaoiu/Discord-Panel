@@ -1,94 +1,146 @@
 <!-- @view {"page": "routing", "title": "志愿者路由 · Discord 志愿者控制台"} -->
-<section class="view active" id="view-routing">
-        <div class="section-intro">
-          <div>
-            <p class="eyebrow">ENCRYPTED VOLUNTEER ROUTING</p>
-            <h2>志愿者路由</h2>
-            <p class="muted">支持通过 Excel（.xlsx）表格导入志愿者名单并经 AES-256-GCM 加密写入数据库。若同一 UserID 同时出现在多位管理者名单中，涉及的管理者、其上级中层与 BOSS 均可查看；跨中层冲突仅 BOSS 最终裁决，Bot 收到其消息后将保留入库、暂不转发并标记黄色警告，等待上级确认归属。</p>
+<section class="view active routing-workspace" id="view-routing">
+  <header class="section-intro routing-header">
+    <div>
+      <h2>志愿者路由</h2>
+      <p class="muted">管理志愿者 UserID 与负责管理者的路由映射，拦截并处理跨名单归属冲突</p>
+    </div>
+    <div class="intro-actions">
+      <button id="refresh-routing" class="button subtle" type="button">刷新状态</button>
+      <a class="button secondary" id="download-routing-template" href="/api/routing/template.xlsx" download>下载 .xlsx 模板</a>
+    </div>
+  </header>
+
+  <section class="panel-card routing-metrics-panel" aria-label="路由运行概览">
+    <div class="metric-grid routing-metric-grid">
+      <div class="metric-card">
+        <span class="metric-label">路由映射</span>
+        <strong id="routing-stat-total">0</strong>
+        <span class="metric-note">当前视角可见条目</span>
+      </div>
+      <div class="metric-card" id="routing-metric-conflict-users">
+        <span class="metric-label">冲突 UserID</span>
+        <strong id="routing-stat-conflict-users">0</strong>
+        <span class="metric-note">多名单重复归属</span>
+      </div>
+      <div class="metric-card" id="routing-metric-conflict-msgs">
+        <span class="metric-label">冲突消息</span>
+        <strong id="routing-stat-conflict-msgs">0</strong>
+        <span class="metric-note">已拦截暂不转发</span>
+      </div>
+      <div class="metric-card" id="routing-metric-alerts">
+        <span class="metric-label">专属目标告警</span>
+        <strong id="routing-stat-alerts">0</strong>
+        <span class="metric-note">失效已停发</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="routing-layout">
+    <div class="routing-main">
+      <article class="panel-card routing-queue-card" id="conflict-messages-card">
+        <div class="card-heading compact-heading">
+          <div class="routing-card-title-row">
+            <h3>待处理冲突消息</h3>
+            <span id="conflict-msg-count-pill" class="pill warning" hidden>⚠️ 0 条待确认</span>
           </div>
-          <div class="intro-actions">
-            <span class="pill success">AES-256-GCM 加密存储</span>
-            <a class="button secondary" id="download-routing-template" href="/api/routing/template.xlsx" download>下载 .xlsx 模板</a>
+          <span class="routing-card-meta">同分支冲突由中层处理 · 跨中层冲突由 BOSS 处理</span>
+        </div>
+        <div id="conflict-message-list" class="conflict-list"></div>
+      </article>
+
+      <article class="panel-card routing-queue-card" id="dedicated-target-alerts-card">
+        <div class="card-heading compact-heading">
+          <div class="routing-card-title-row">
+            <h3>专属 Webhook 失效告警</h3>
+            <span id="dedicated-alert-count-pill" class="pill warning" hidden>⚠️ 0 条</span>
+          </div>
+          <span class="routing-card-meta">目标失效即停发，不向其他通道广播</span>
+        </div>
+        <div id="dedicated-target-alert-list" class="conflict-list"></div>
+      </article>
+
+      <article class="panel-card routing-roster-card">
+        <div class="card-heading compact-heading">
+          <div class="routing-card-title-row">
+            <h3>路由名单</h3>
+            <span id="routing-total-pill" class="routing-meta-count">0 条映射</span>
+          </div>
+          <label class="toggle routing-conflict-only">
+            <input id="routing-only-conflicts" type="checkbox">
+            <span>仅看冲突</span>
+          </label>
+        </div>
+
+        <div class="routing-filter-bar">
+          <input id="routing-search" type="search" placeholder="搜索 UserID、姓名、管理者或备注" aria-label="搜索路由名单" autocomplete="off">
+        </div>
+
+        <div class="routing-table-head" id="routing-table-head" aria-hidden="true">
+          <span>志愿者 / UserID</span>
+          <span>负责管理者</span>
+          <span>归属状态</span>
+          <span class="align-right">操作</span>
+        </div>
+
+        <div id="routing-list" class="routing-list"></div>
+      </article>
+    </div>
+
+    <aside class="routing-aside">
+      <article class="panel-card routing-intake-card">
+        <div class="card-heading compact-heading">
+          <h3>录入与同步</h3>
+          <div class="routing-mode-tabs" role="tablist" aria-label="录入方式">
+            <button type="button" class="routing-mode-tab active" role="tab" aria-selected="true" data-intake-tab="import">批量导入</button>
+            <button type="button" class="routing-mode-tab" role="tab" aria-selected="false" data-intake-tab="single">单条新增</button>
           </div>
         </div>
 
-        <article class="panel-card">
-          <div class="card-heading">
-            <div>
-              <p class="eyebrow">EXCEL IMPORT</p>
-              <h3>表格导入（.xlsx）</h3>
-            </div>
-            <span id="routing-viewer-scope" class="pill neutral">按权限隔离视图</span>
-          </div>
-          <form id="routing-import-form" class="routing-import-grid">
-            <label class="grow">选择 Excel 文件（仅支持 .xlsx）
+        <div class="routing-intake-pane active" data-intake-pane="import">
+          <form id="routing-import-form" class="routing-stack-form">
+            <label>Excel 文件（.xlsx）
               <input id="routing-xlsx-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-              <span class="field-hint">支持表头：UserID、志愿者姓名、负责管理者、Make目标ID(可选)、备注(可选)。</span>
+              <span class="field-hint">支持列：UserID、志愿者姓名、负责管理者、Make目标ID、备注</span>
             </label>
-            <label id="routing-default-manager-wrap">默认负责管理者（表格未填时生效）
+            <label id="routing-default-manager-wrap">默认负责管理者
               <select id="routing-default-manager"></select>
+              <span class="field-hint">表格未填写负责管理者时使用</span>
             </label>
-            <div class="form-actions">
-              <button id="routing-import-submit" class="button primary" type="submit">导入并加密保存</button>
-            </div>
+            <button id="routing-import-submit" class="button primary full" type="submit">导入并保存</button>
           </form>
           <div id="routing-import-summary" class="field-hint routing-import-summary" role="status" aria-live="polite"></div>
-        </article>
+        </div>
 
-        <article class="panel-card" id="dedicated-target-alerts-card">
-          <div class="card-heading">
-            <div>
-              <p class="eyebrow">WEBHOOK ALERTS</p>
-              <h3>专属 Webhook 失效告警</h3>
-            </div>
-            <span id="dedicated-alert-count-pill" class="pill warning" hidden>⚠️ 0 条</span>
-          </div>
-          <p class="muted card-lead">专属目标失效时消息停发、绝不广播；告警报给负责管理者、其上级中层与 BOSS；管理者未分配时报给管理者与 BOSS。</p>
-          <div id="dedicated-target-alert-list" class="conflict-list"></div>
-        </article>
-
-        <article class="panel-card" id="conflict-messages-card">
-          <div class="card-heading">
-            <div>
-              <p class="eyebrow">CONFLICT INTERCEPTIONS</p>
-              <h3>待确认冲突消息</h3>
-            </div>
-            <div class="inline-field">
-              <span id="conflict-msg-count-pill" class="pill warning" hidden>⚠️ 0 条待确认</span>
-              <button id="refresh-routing" class="button subtle" type="button">刷新</button>
-            </div>
-          </div>
-          <p class="muted card-lead">同一 UserID 存在于多个管理者名单时，消息不会被转发，而是保留在此并标记黄色警告 ⚠️；同分支冲突可由中层裁决，跨中层冲突仅 BOSS 最终裁决；管理者只能让渡给对方。</p>
-          <div id="conflict-message-list" class="conflict-list"></div>
-        </article>
-
-        <article class="panel-card">
-          <div class="card-heading">
-            <div>
-              <p class="eyebrow">ENCRYPTED ROSTER</p>
-              <h3>志愿者加密路由名单</h3>
-            </div>
-            <span id="routing-total-pill" class="pill neutral">共 0 条映射</span>
-          </div>
-
-          <div class="routing-filter-row">
-            <label class="grow">筛选名单
-              <input id="routing-search" type="search" placeholder="按 UserID、志愿者姓名或负责管理者筛选…" autocomplete="off">
+        <div class="routing-intake-pane" data-intake-pane="single" hidden>
+          <form id="routing-add-form" class="routing-stack-form">
+            <label>志愿者 UserID
+              <input id="route-user-id" type="text" inputmode="numeric" pattern="\d{17,20}" placeholder="17–20 位数字" required>
             </label>
-            <label class="toggle routing-conflict-only">
-              <input id="routing-only-conflicts" type="checkbox">
-              <span>仅看冲突条目</span>
+            <label>志愿者姓名
+              <input id="route-volunteer-name" type="text" maxlength="100" placeholder="可选">
             </label>
-          </div>
-
-          <div id="routing-list" class="routing-list"></div>
-
-          <form id="routing-add-form" class="form-grid compact user-create">
-            <label>志愿者 UserID（17–20 位数字）<input id="route-user-id" type="text" inputmode="numeric" pattern="\d{17,20}" placeholder="例如 123456789012345678" required></label>
-            <label>志愿者姓名<input id="route-volunteer-name" type="text" maxlength="100" placeholder="可选"></label>
-            <label id="route-manager-wrap">负责管理者<select id="route-manager-select"></select></label>
-            <label>专属 Make 目标（可选）<select id="route-webhook-select"><option value="">跟随全部已启用目标</option></select></label>
-            <div class="form-actions"><button class="button secondary" type="submit">＋ 添加单条映射</button></div>
+            <label id="route-manager-wrap">负责管理者
+              <select id="route-manager-select"></select>
+            </label>
+            <label>专属 Make 目标
+              <select id="route-webhook-select"><option value="">跟随全部已启用目标</option></select>
+            </label>
+            <button class="button primary full" type="submit">保存路由映射</button>
           </form>
-        </article>
-      </section>
+        </div>
+
+        <div class="routing-rules-foot">
+          <div class="routing-rule-item">
+            <span class="routing-rule-dot is-amber" aria-hidden="true"></span>
+            <span>多名单重复 UserID 自动拦截转发，等待上级确认归属</span>
+          </div>
+          <div class="routing-rule-item">
+            <span class="routing-rule-dot is-muted" aria-hidden="true"></span>
+            <span>普通管理者仅可将冲突归属让渡给对方，不可自行认领</span>
+          </div>
+        </div>
+      </article>
+    </aside>
+  </div>
+</section>

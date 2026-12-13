@@ -12,6 +12,7 @@ const PAGE_FILES = Object.freeze({
   '/webhooks.html': 'webhooks.html',
   '/routing.html': 'routing.html',
   '/collaboration.html': 'collaboration.html',
+  '/accounts.html': 'accounts.html',
   '/audit.html': 'audit.html',
   '/setup.html': 'setup.html',
 });

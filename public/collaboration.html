@@ -2,61 +2,18 @@
 <section class="view active" id="view-collaboration">
         <div class="section-intro">
           <div>
-            <p class="eyebrow">TEAM ACCESS</p>
             <h2>账户与协作</h2>
-            <p class="muted">日常账号分为 BOSS、中层与管理者；志愿者不使用面板账号。</p>
+            <p class="muted">日常账号分为 BOSS、中层与管理者；志愿者不使用面板账号</p>
           </div>
         </div>
-
-        <div class="collab-grid">
-          <article class="panel-card">
-            <div class="card-heading">
-              <div>
-                <p class="eyebrow">账号安全</p>
-                <h3>修改我的密码</h3>
-              </div>
-            </div>
-            <form id="password-form" class="form-grid single compact">
-              <label>当前密码<input type="password" id="current-password" autocomplete="current-password" maxlength="128" required></label>
-              <label>新密码（至少 12 位）<input type="password" id="new-password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
-              <label>再次输入新密码<input type="password" id="confirm-password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
-              <div class="form-actions"><button class="button primary" type="submit">更新密码</button></div>
-            </form>
-          </article>
-
-          <article class="panel-card">
-            <div class="card-heading">
-              <div>
-                <p class="eyebrow">PASSWORD ROTATION</p>
-                <h3>密码轮换记录</h3>
-              </div>
-              <button id="refresh-pw-history" class="button subtle">刷新</button>
-            </div>
-            <p class="muted card-lead">保留最近 5 次变更；新密码不能与最近使用过的密码相同。</p>
-            <div id="pw-history-list" class="audit-list"></div>
-          </article>
-        </div>
-
-        <article id="root-bootstrap-card" class="panel-card" hidden>
-          <div class="card-heading">
-            <div>
-              <p class="eyebrow">ROOT ADMIN</p>
-              <h3>一次性 Root 凭据</h3>
-            </div>
-            <button id="root-bootstrap-open" class="button secondary">验证并查看</button>
-          </div>
-          <p class="muted">加密存放在 accounts.sqlite（AES-256-GCM + P-256 ECDH）；需初始 BOSS 密码与服务器密钥同时正确才能解密。领取后立即清除。</p>
-        </article>
 
         <article id="user-admin-card" class="panel-card admin-only">
           <div class="card-heading">
             <div>
-              <p class="eyebrow">TEAM ACCOUNTS</p>
               <h3>面板账户</h3>
             </div>
-            <button id="refresh-users" class="button subtle">刷新</button>
+            <a class="button secondary" href="/accounts.html"><span>查看账户列表</span><span aria-hidden="true">→</span></a>
           </div>
-          <div id="user-list" class="user-list"></div>
           <form id="add-user-form" class="form-grid compact user-create">
             <label>用户名<input id="new-username" autocomplete="off" minlength="2" maxlength="64" required></label>
             <label>临时密码（至少 12 位）<input id="new-user-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
@@ -72,25 +29,54 @@
                 <option value="">未分配（仅 BOSS 可见）</option>
               </select>
             </label>
-            <div class="form-actions"><button class="button secondary" type="submit">添加账户</button></div>
+            <div class="form-actions"><button class="button primary" type="submit">添加账户</button></div>
           </form>
+        </article>
+
+        <div class="collab-grid">
+          <article class="panel-card">
+            <div class="card-heading">
+              <div>
+                <h3>修改我的密码</h3>
+              </div>
+            </div>
+            <form id="password-form" class="form-grid single compact">
+              <label>当前密码<input type="password" id="current-password" autocomplete="current-password" maxlength="128" required></label>
+              <label>新密码（至少 12 位）<input type="password" id="new-password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+              <label>再次输入新密码<input type="password" id="confirm-password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+              <div class="form-actions"><button class="button primary" type="submit">更新密码</button></div>
+            </form>
+          </article>
+
+          <article class="panel-card">
+            <div class="card-heading">
+              <div>
+                <h3>密码轮换记录</h3>
+              </div>
+              <button id="refresh-pw-history" class="button subtle">刷新</button>
+            </div>
+            <p class="muted card-lead">保留最近 5 次变更；新密码不能与最近使用过的密码相同</p>
+            <div id="pw-history-list" class="audit-list"></div>
+          </article>
+        </div>
+
+        <article id="root-bootstrap-card" class="panel-card" hidden>
+          <div class="card-heading">
+            <div>
+              <h3>一次性 Root 凭据</h3>
+            </div>
+            <button id="root-bootstrap-open" class="button secondary">验证并查看</button>
+          </div>
+          <p class="muted">加密存放在 accounts.sqlite（AES-256-GCM + P-256 ECDH）；需初始 BOSS 密码与服务器密钥同时正确才能解密，领取后立即清除</p>
         </article>
 
         <article class="panel-card subpage-entry-card">
           <div class="subpage-entry-copy">
             <h3>操作记录</h3>
-            <p class="muted">记录登录、密码变更、账户与安全设置操作。点击进入二级页面查看完整审计列表。</p>
+            <p class="muted">记录登录、密码变更、账户与安全设置操作，点击进入二级页面查看完整审计列表</p>
           </div>
           <a class="button secondary" href="/audit.html"><span>查看操作记录</span><span aria-hidden="true">→</span></a>
         </article>
-
-        <article class="panel-card subpage-entry-card">
-          <div class="subpage-entry-copy">
-            <h3>志愿者 → 管理者路由</h3>
-            <p class="muted">支持 .xlsx 表格加密导入志愿者名单；冲突 UserID 涉及的管理者、其上级中层与 BOSS 可见；跨中层冲突仅 BOSS 最终裁决，冲突消息暂停转发并打黄色警告 ⚠️ 等待裁决。</p>
-          </div>
-          <a class="button secondary" href="/routing.html"><span>管理志愿者路由</span><span aria-hidden="true">→</span></a>
-        </article>
       </section>
 
-<dialog id="root-bootstrap-dialog" class="cue-dialog"><div class="dialog-heading"><p class="eyebrow">ROOT ADMIN</p><h2>领取一次性 Root 凭据</h2><p class="muted">请使用初始 BOSS 密码验证。凭据只显示一次，请立即复制到密码管理器。</p></div><form id="root-bootstrap-form" class="dialog-form"><label>初始 BOSS 密码<input id="root-bootstrap-password" type="password" autocomplete="current-password" maxlength="128" required></label><div id="root-bootstrap-error" class="form-error" role="alert"></div><div class="dialog-actions"><button id="root-bootstrap-submit" class="button primary" type="submit">验证并显示</button><button class="button subtle" type="button" data-close-dialog>取消</button></div></form><div id="root-bootstrap-result" hidden><label>用户名<div id="root-bootstrap-username-value" class="masked-value"></div></label><label class="bootstrap-password-label">一次性密码<div id="root-bootstrap-password-value" class="masked-value bootstrap-password"></div></label><div class="dialog-actions"><button id="root-bootstrap-copy" class="button primary" type="button">复制密码</button><button id="root-bootstrap-close" class="button subtle" type="button">完成并关闭</button></div></div></dialog>
+<dialog id="root-bootstrap-dialog" class="cue-dialog"><div class="dialog-heading"><h2>领取一次性 Root 凭据</h2><p class="muted">请使用初始 BOSS 密码验证。凭据只显示一次，请立即复制到密码管理器。</p></div><form id="root-bootstrap-form" class="dialog-form"><label>初始 BOSS 密码<input id="root-bootstrap-password" type="password" autocomplete="current-password" maxlength="128" required></label><div id="root-bootstrap-error" class="form-error" role="alert"></div><div class="dialog-actions"><button id="root-bootstrap-submit" class="button primary" type="submit">验证并显示</button><button class="button subtle" type="button" data-close-dialog>取消</button></div></form><div id="root-bootstrap-result" hidden><label>用户名<div id="root-bootstrap-username-value" class="masked-value"></div></label><label class="bootstrap-password-label">一次性密码<div id="root-bootstrap-password-value" class="masked-value bootstrap-password"></div></label><div class="dialog-actions"><button id="root-bootstrap-copy" class="button primary" type="button">复制密码</button><button id="root-bootstrap-close" class="button subtle" type="button">完成并关闭</button></div></div></dialog>

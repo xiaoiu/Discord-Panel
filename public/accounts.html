@@ -1,0 +1,34 @@
+<!-- @view {"page": "accounts", "title": "账户列表 · Discord 志愿者控制台"} -->
+<section class="view active" id="view-accounts">
+  <header class="section-intro">
+    <div>
+      <h2>账户列表</h2>
+      <p class="muted">查看与管理当前视角下的全部面板账户，支持按用户名搜索、按角色筛选及调整权限</p>
+    </div>
+    <div class="intro-actions">
+      <button id="refresh-users" class="button subtle" type="button">刷新</button>
+      <a class="button primary" href="/collaboration.html#user-admin-card">创建面板账户</a>
+    </div>
+  </header>
+
+  <article class="panel-card admin-only" id="accounts-list-card">
+    <div class="card-heading compact-heading">
+      <div class="routing-card-title-row">
+        <h3>已有面板账户</h3>
+        <span id="accounts-total-count" class="routing-meta-count">0 个账户</span>
+      </div>
+    </div>
+
+    <div class="accounts-filter-bar">
+      <input id="accounts-search" type="search" placeholder="搜索用户名或上级中层" aria-label="搜索账户" autocomplete="off">
+      <select id="accounts-role-filter" aria-label="按角色筛选">
+        <option value="">全部角色</option>
+        <option value="boss">BOSS</option>
+        <option value="middle">中层</option>
+        <option value="manager">管理者</option>
+      </select>
+    </div>
+
+    <div id="user-list" class="user-list"></div>
+  </article>
+</section>

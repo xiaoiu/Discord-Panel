@@ -1,5 +1,5 @@
 'use strict';
-const PAGE_ROUTES = Object.freeze({ overview: '/', history: '/history.html', configuration: '/servers.html', webhooks: '/webhooks.html', routing: '/routing.html', collaboration: '/collaboration.html', audit: '/audit.html' });
+const PAGE_ROUTES = Object.freeze({ overview: '/', history: '/history.html', configuration: '/servers.html', webhooks: '/webhooks.html', routing: '/routing.html', accounts: '/accounts.html', collaboration: '/collaboration.html', audit: '/audit.html' });
 const SESSION_THEME_KEY = 'discordPanelSessionTheme';
 const SESSION_THEME_NOTIFIED_KEY = 'discordPanelThemeNotified';
 function syncThemeMeta(dark, persistSession = false) {
@@ -163,7 +163,7 @@ function updateTlsStatus() {
   if (footer) footer.textContent = secure ? 'HTTPS 加密连接' : 'HTTP 明文连接 · 请避免在不可信网络登录';
 }
 updateTlsStatus();
-const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', collaboration: '账户与协作', audit: '操作记录' };
+const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', accounts: '账户列表', collaboration: '账户与协作', audit: '操作记录' };
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -327,11 +327,12 @@ function showApp() {
     if (control) control.hidden = !canManage;
   }
   document.querySelectorAll('[data-view="configuration"]').forEach((b) => b.hidden = !isBoss);
-  document.querySelectorAll('[data-view="webhooks"], [data-view="routing"]').forEach((b) => b.hidden = !canManage);
+  document.querySelectorAll('[data-view="accounts"]').forEach((b) => b.hidden = !isAccountManager);
+  document.querySelectorAll('[data-view="webhooks"], [data-view="routing"], [data-view="audit"]').forEach((b) => b.hidden = !canManage);
   const configGroup = $('#nav-group-config');
   if (configGroup) configGroup.hidden = !canManage;
   const page = document.body.dataset.page || 'overview';
-  if ((page === 'configuration' && !isBoss) || (['webhooks', 'routing'].includes(page) && !canManage)) {
+  if ((page === 'configuration' && !isBoss) || (page === 'accounts' && !isAccountManager) || (['webhooks', 'routing', 'audit'].includes(page) && !canManage)) {
     window.location.replace('/');
     return;
   }
@@ -344,6 +345,9 @@ function showApp() {
     loadConfig().then(() => {
       if (page === 'history') loadHistoryServers();
     }).catch((e) => showToast(e.message, true));
+  }
+  if (page === 'accounts' && isAccountManager) {
+    loadUsers();
   }
   if (page === 'collaboration') {
     loadPasswordHistory();
@@ -445,14 +449,14 @@ function activateView(name) {
     else link.removeAttribute('aria-current');
   });
   $$('.mobile-tab').forEach((link) => {
-    const active = link.dataset.view === name || (name === 'audit' && link.dataset.view === 'collaboration');
+    const active = link.dataset.view === name || ((name === 'audit' || name === 'accounts') && link.dataset.view === 'collaboration');
     link.classList.toggle('active', active);
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
   const crumb = $('#topbar-crumb');
   if (crumb) {
-    crumb.textContent = name === 'audit' ? '账户与协作' : '工作区 / DISCORD BOT';
+    crumb.textContent = '工作区 / DISCORD BOT';
   }
   $('#page-title').textContent = pageNames[name] || '总览';
 }
@@ -1049,7 +1053,7 @@ function renderHistory(animate = false) {
     author.textContent = message.author.username && shownName !== message.author.username ? `${localizedName} (@${message.author.username})` : localizedName;
     meta.append(avatar, author);
     if (message.author.bot) { const bot = document.createElement('span'); bot.className = 'message-bot'; bot.textContent = 'BOT'; meta.append(bot); }
-    const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已裁决', routing_error: '路由校验异常 · 已拦截', dedicated_target_unavailable: '专属目标未启用 · 已拦截' };
+    const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已处理', routing_error: '路由校验异常 · 已拦截', dedicated_target_unavailable: '专属目标未启用 · 已拦截' };
     const stateClass = message.makeStatus === 'sent' || message.makeStatus === 'conflict_resolved'
       ? ' state-sent'
       : message.makeStatus === 'dry_run' || message.makeStatus === 'routing_conflict'
@@ -1161,7 +1165,7 @@ const AUDIT_ACTION_LABELS = Object.freeze({
   'routing.import': '导入志愿者路由表',
   'routing.upsert': '更新志愿者路由',
   'routing.delete': '删除志愿者路由',
-  'routing.conflict_resolved': '裁决路由冲突',
+  'routing.conflict_resolved': '处理路由冲突',
 });
 
 function renderAuditLog() {
@@ -1284,14 +1288,31 @@ function renderAccountCreateOptions() {
 
 $('#new-user-role')?.addEventListener('change', renderAccountCreateOptions);
 
-async function loadUsers() {
-  if (!canManageAccounts()) return;
-  try {
-    const data = await api('/api/users');
-    accountMiddleManagers = data.middleManagers || [];
-    renderAccountCreateOptions();
-    const root = $('#user-list'); root.replaceChildren();
-    for (const user of data.users) {
+let accountUsers = [];
+
+function renderUserList() {
+  const root = $('#user-list');
+  if (!root) return;
+  const countEl = $('#accounts-total-count');
+  const keyword = String($('#accounts-search')?.value || '').trim().toLowerCase();
+  const roleFilter = String($('#accounts-role-filter')?.value || '').trim();
+  const filtered = accountUsers.filter((user) => {
+    if (roleFilter && user.role !== roleFilter) return false;
+    if (!keyword) return true;
+    return [user.username, user.supervisorUsername, roleLabel(user.role)].filter(Boolean).join(' ').toLowerCase().includes(keyword);
+  });
+  if (countEl) {
+    countEl.textContent = (keyword || roleFilter)
+      ? `显示 ${filtered.length} / ${accountUsers.length} 个账户`
+      : `${accountUsers.length} 个账户`;
+  }
+  root.replaceChildren();
+  if (!filtered.length) {
+    root.innerHTML = `<div class="empty-state"><strong>${accountUsers.length ? '没有匹配的面板账户' : '暂无可管理的面板账户'}</strong><p>${accountUsers.length ? '请调整搜索关键词或角色筛选条件' : '点击右上角“创建面板账户”即可添加新账户'}</p></div>`;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const user of filtered) {
       const row = document.createElement('div'); row.className = 'user-row';
       const info = document.createElement('div');
       const name = document.createElement('strong'); name.textContent = user.username;
@@ -1390,11 +1411,24 @@ async function loadUsers() {
         actions.append(remove);
       }
       row.append(info, role, actions);
-      root.append(row);
-    }
+      frag.append(row);
+  }
+  root.append(frag);
+}
+
+async function loadUsers() {
+  if (!canManageAccounts()) return;
+  try {
+    const data = await api('/api/users');
+    accountUsers = data.users || [];
+    accountMiddleManagers = data.middleManagers || [];
+    renderAccountCreateOptions();
+    renderUserList();
   } catch (e) { showToast(e.message, true); }
 }
 $('#refresh-users')?.addEventListener('click', loadUsers);
+$('#accounts-search')?.addEventListener('input', renderUserList);
+$('#accounts-role-filter')?.addEventListener('change', renderUserList);
 $('#add-user-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const password = $('#new-user-password').value;
@@ -1484,10 +1518,10 @@ function renderRoutingSelectors() {
 
   if (scopePill) {
     scopePill.textContent = boss
-      ? 'BOSS 全局视角（可见全部名单与冲突）'
+      ? 'BOSS 全局视角'
       : routingData.viewerRole === 'middle'
-        ? `中层视角 · ${routingData.viewerUsername}（仅下属管理者分支）`
-        : `管理者视角 · ${routingData.viewerUsername}（仅本人名单与涉及本人的冲突）`;
+        ? `中层视角 · ${routingData.viewerUsername}`
+        : `管理者视角 · ${routingData.viewerUsername}`;
   }
   const showManagerSelectors = boss || routingData.viewerRole === 'middle';
   if (defaultWrap) defaultWrap.hidden = !showManagerSelectors;
@@ -1532,29 +1566,52 @@ function renderRoutingSelectors() {
   }
 }
 
+function renderRoutingMetrics() {
+  if (!routingData) return;
+  const routes = routingData.routes || [];
+  const conflictUsers = routingData.conflictUsers || [];
+  const conflictMsgs = routingData.conflictMessages || [];
+  const alerts = routingData.dedicatedTargetAlerts || [];
+
+  const setNum = (id, value) => {
+    const el = $(id);
+    if (el) el.textContent = String(value);
+  };
+  setNum('#routing-stat-total', routes.length);
+  setNum('#routing-stat-conflict-users', conflictUsers.length);
+  setNum('#routing-stat-conflict-msgs', conflictMsgs.length);
+  setNum('#routing-stat-alerts', alerts.length);
+
+  $('#routing-metric-conflict-users')?.classList.toggle('is-warn', conflictUsers.length > 0);
+  $('#routing-metric-conflict-msgs')?.classList.toggle('is-warn', conflictMsgs.length > 0);
+  $('#routing-metric-alerts')?.classList.toggle('is-danger', alerts.length > 0);
+}
+
 function renderDedicatedTargetAlerts() {
   const root = $('#dedicated-target-alert-list');
   const pill = $('#dedicated-alert-count-pill');
+  const card = $('#dedicated-target-alerts-card');
   if (!root || !routingData) return;
   const list = routingData.dedicatedTargetAlerts || [];
+  if (card) card.classList.toggle('is-clear', !list.length);
   if (pill) {
     pill.hidden = !list.length;
-    pill.textContent = `⚠️ ${list.length} 条`;
+    pill.textContent = `${list.length} 条`;
   }
   root.replaceChildren();
   if (!list.length) {
-    root.innerHTML = '<div class="empty-state"><strong>当前没有专属 Webhook 失效告警</strong></div>';
+    root.innerHTML = '<div class="routing-clear-state"><span class="routing-clear-dot" aria-hidden="true"></span><span>专属 Webhook 通道状态正常，当前无停发告警</span></div>';
     return;
   }
   const frag = document.createDocumentFragment();
   for (const msg of list) {
     const card = document.createElement('article');
-    card.className = 'conflict-card';
+    card.className = 'conflict-card is-danger';
     const head = document.createElement('div');
     head.className = 'conflict-card-head';
     const warn = document.createElement('span');
-    warn.className = 'conflict-badge';
-    warn.textContent = '⛔ 专属目标失效 · 已停发';
+    warn.className = 'pill danger';
+    warn.textContent = '专属目标失效 · 已停发';
     const author = document.createElement('strong');
     author.textContent = msg.volunteerName || msg.displayName || '未知志愿者';
     const mgr = document.createElement('span');
@@ -1576,15 +1633,17 @@ function renderDedicatedTargetAlerts() {
 function renderConflictMessages() {
   const root = $('#conflict-message-list');
   const pill = $('#conflict-msg-count-pill');
+  const card = $('#conflict-messages-card');
   if (!root || !routingData) return;
   const list = routingData.conflictMessages || [];
+  if (card) card.classList.toggle('is-clear', !list.length);
   if (pill) {
     pill.hidden = !list.length;
     pill.textContent = `⚠️ ${list.length} 条待确认`;
   }
   root.replaceChildren();
   if (!list.length) {
-    root.innerHTML = '<div class="empty-state"><strong>当前没有待确认的冲突消息</strong><p>当同一 UserID 同时存在于多位管理者名单中且收到消息时，系统会自动拦截转发、保留消息并标记黄色警告 ⚠️ 在此等待上级确认。</p></div>';
+    root.innerHTML = '<div class="routing-clear-state"><span class="routing-clear-dot" aria-hidden="true"></span><span>暂无待处理冲突消息，冲突触发时将自动拦截并标记 ⚠️ 显示于此</span></div>';
     return;
   }
   const frag = document.createDocumentFragment();
@@ -1659,7 +1718,7 @@ function renderConflictMessages() {
     const btn = document.createElement('button');
     btn.className = 'button primary';
     btn.type = 'button';
-    btn.textContent = canResolve ? '确认归属' : '跨中层冲突 · 仅 BOSS 可裁决';
+    btn.textContent = canResolve ? '确认归属' : '跨中层冲突 · 仅 BOSS 可处理';
     btn.disabled = !canResolve;
     sel.disabled = !canResolve;
     syncCheck.disabled = !canResolve;
@@ -1693,11 +1752,12 @@ function renderConflictMessages() {
 function renderRoutingList() {
   const root = $('#routing-list');
   const totalPill = $('#routing-total-pill');
+  const tableHead = $('#routing-table-head');
   if (!root || !routingData) return;
   const all = routingData.routes || [];
   if (totalPill) {
     const conflictCount = (routingData.conflictUsers || []).length;
-    totalPill.textContent = conflictCount ? `共 ${all.length} 条映射 · ${conflictCount} 个冲突 UserID` : `共 ${all.length} 条映射`;
+    totalPill.textContent = conflictCount ? `${all.length} 条映射 · ${conflictCount} 个冲突` : `${all.length} 条映射`;
   }
   const keyword = String($('#routing-search')?.value || '').trim().toLowerCase();
   const onlyConflicts = Boolean($('#routing-only-conflicts')?.checked);
@@ -1707,9 +1767,10 @@ function renderRoutingList() {
     return [r.userId, r.volunteerName, r.managerUsername, r.note].filter(Boolean).join(' ').toLowerCase().includes(keyword);
   });
 
+  if (tableHead) tableHead.hidden = !filtered.length;
   root.replaceChildren();
   if (!filtered.length) {
-    root.innerHTML = `<div class="empty-state"><strong>${all.length ? '没有匹配的路由记录' : '尚未导入志愿者路由名单'}</strong><p>${all.length ? '请调整筛选关键词或关闭“仅看冲突条目”。' : '点击上方“下载 .xlsx 模板”，填好后导入即可加密存入数据库。'}</p></div>`;
+    root.innerHTML = `<div class="empty-state"><strong>${all.length ? '没有匹配的路由记录' : '尚未导入志愿者路由名单'}</strong><p>${all.length ? '调整搜索关键词或关闭“仅看冲突”即可查看全部条目' : '在右侧上传 .xlsx 表格或添加单条映射，导入后自动保存至数据库'}</p></div>`;
     return;
   }
 
@@ -1728,9 +1789,10 @@ function renderRoutingList() {
     col1.append(uid, sub);
 
     const col2 = document.createElement('div');
+    col2.className = 'routing-row-manager';
     const mgrTag = document.createElement('span');
     mgrTag.className = 'role-tag';
-    mgrTag.textContent = `管理者：${r.managerUsername}`;
+    mgrTag.textContent = r.managerUsername;
     col2.append(mgrTag);
 
     const col3 = document.createElement('div');
@@ -1816,6 +1878,7 @@ async function loadRouting() {
   try {
     routingData = await api('/api/routing');
     renderRoutingSelectors();
+    renderRoutingMetrics();
     renderConflictMessages();
     renderDedicatedTargetAlerts();
     renderRoutingList();
@@ -1823,6 +1886,22 @@ async function loadRouting() {
     showToast(e.message, true);
   }
 }
+
+document.querySelectorAll('[data-intake-tab]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    const target = tab.dataset.intakeTab;
+    document.querySelectorAll('[data-intake-tab]').forEach((btn) => {
+      const active = btn.dataset.intakeTab === target;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-intake-pane]').forEach((pane) => {
+      const active = pane.dataset.intakePane === target;
+      pane.classList.toggle('active', active);
+      pane.hidden = !active;
+    });
+  });
+});
 
 $('#refresh-routing')?.addEventListener('click', loadRouting);
 $('#routing-search')?.addEventListener('input', renderRoutingList);
@@ -1838,7 +1917,7 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
   const btn = $('#routing-import-submit');
   const summary = $('#routing-import-summary');
   if (btn) btn.disabled = true;
-  if (summary) summary.textContent = '正在解析并加密导入数据库…';
+  if (summary) summary.textContent = '正在解析并导入数据库…';
   try {
     const buf = await file.arrayBuffer();
     const base64 = arrayBufferToBase64(buf);
@@ -1851,7 +1930,7 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
       }),
     });
     fileInput.value = '';
-    const msg = `成功加密导入 ${result.imported} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}${result.conflicts?.length ? `，检测到 ${result.conflicts.length} 个跨管理者冲突 UserID` : ''}。`;
+    const msg = `成功导入 ${result.imported} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}${result.conflicts?.length ? `，检测到 ${result.conflicts.length} 个跨管理者冲突 UserID` : ''}。`;
     if (summary) summary.textContent = msg;
     showToast(msg);
     if (result.conflicts?.length) {
@@ -1887,7 +1966,7 @@ $('#routing-add-form')?.addEventListener('submit', async (event) => {
       }),
     });
     event.target.reset();
-    showToast('志愿者路由已加密保存。');
+    showToast('志愿者路由已保存。');
     if (result.conflict) {
       showToast(result.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的', {
         title: '⚠️ 检测到跨管理者冲突',
