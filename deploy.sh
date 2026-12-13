@@ -58,6 +58,17 @@ echo "==> Copying panel application"
 rsync -a --delete \
   --exclude node_modules \
   --exclude '.git' \
+  --exclude '.venv' \
+  --exclude 'panel-state' \
+  --exclude 'private' \
+  --exclude 'shared' \
+  --exclude '*.sqlite' \
+  --exclude '*.sqlite-shm' \
+  --exclude '*.sqlite-wal' \
+  --exclude '*.key' \
+  --exclude '*.pem' \
+  --exclude '.env' \
+  --exclude '.env.*' \
   --exclude '.mimocode' \
   --exclude 'deploy.sh' \
   "$APP_SRC/" "$APP_ROOT/"

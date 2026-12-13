@@ -25,10 +25,10 @@ sudo apt-get install -y nodejs
 
 ## 一键部署
 
-把 `application/` 目录传到服务器（或 `git`/`scp`），然后：
+把仓库根目录传到服务器（或 `git`/`scp`），然后：
 
 ```bash
-cd /path/to/application
+cd /path/to/Discord-Panel
 sudo DISCORD_TOKEN=你的Token \
      DISCORD_GUILD_ID=服务器ID \
      DISCORD_TEST_CHANNEL_ID=频道ID \

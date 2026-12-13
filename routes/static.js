@@ -24,7 +24,7 @@ const ASSET_FILES = Object.freeze({
   '/i18n.js': { file: 'i18n.js', type: 'text/javascript; charset=utf-8' },
   '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
   '/theme-init.js': { file: 'theme-init.js', type: 'text/javascript; charset=utf-8' },
-  '/discord-symbol.png': { file: 'discord-symbol.png', type: 'image/png' },
+  '/discord-symbol.svg': { file: 'discord-symbol.svg', type: 'image/svg+xml' },
 });
 
 function serveStatic(method, pathname, res) {

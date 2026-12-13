@@ -37,10 +37,10 @@ flowchart TB
 
 | 数据表 | 核心字段 | 用途说明 |
 | :--- | :--- | :--- |
-| `users` | `id`, `username`, `role`, `login_salt`, `login_verifier`, `disabled`, `hidden` | 存储面板登录账户与 PBKDF2 派生验证器（无明文密码） |
+| `users` | `id`, `username`, `role`, `supervisor_username`, `login_salt`, `login_verifier`, `disabled`, `hidden` | 存储 BOSS/中层/管理者账户、管理者上级中层与 PBKDF2 派生验证器（无明文密码） |
 | `password_history` | `user_id`, `verifier`, `action`, `created_at` | 记录每个账户的历史验证器，强制新密码不得与最近 5 次重复 |
 | `server_keys` | `id`, `public_pem`, `private_pem`, `fingerprint` | 服务端 P-256 椭圆曲线密钥对，用于封装一次性 `root` 凭据 |
-| `root_bootstrap` | `envelope_json`, `server_key_fingerprint`, `claimed_at` | 存放未领取的 `root` 加密信封，一经领取立即擦除 `envelope_json` |
+| `root_credentials` | `envelope_json`, `server_key_fingerprint`, `claimed_at` | 存放未领取的 `root` 加密信封，一经领取立即擦除 `envelope_json` |
 | `audit_log` | `id`, `ts`, `actor`, `action`, `target`, `ip`, `result`, `detail_json` | 只增不删的安全审计流水表 |
 
 ### 2.2 消息归档与志愿者路由库（`shared/received-messages.sqlite`）
@@ -48,7 +48,7 @@ flowchart TB
 | 数据表 | 核心字段 | 用途说明 |
 | :--- | :--- | :--- |
 | `received_messages` | `message_id`, `guild_id`, `channel_id`, `user_id`, `content`, `make_status`, `receipt_status`, `conflict_flag`, `conflict_status`, `conflict_reason`, `conflict_managers_json`, `routing_manager`, `resolved_by` | 存储监听范围内收到的消息原文、附件元数据、Make 投递状态及路由冲突裁决信息 |
-| `volunteer_routes` | `id`, `user_id_hash`, `manager_hash`, `encrypted_payload`, `key_version`, `created_by`, `updated_at` | 存储 `HMAC-SHA256` 盲索引与 `AES-256-GCM` 密文载荷，通过 `(user_id_hash, manager_hash)` 唯一约束支持跨管理员并存检测 |
+| `volunteer_routes` | `id`, `user_id_hash`, `manager_hash`, `encrypted_payload`, `key_version`, `created_by`, `updated_at` | 存储 `HMAC-SHA256` 盲索引与 `AES-256-GCM` 密文载荷，通过 `(user_id_hash, manager_hash)` 唯一约束支持跨管理者并存检测 |
 
 ---
 

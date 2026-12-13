@@ -32,7 +32,7 @@ const SETUP_ALLOWED_ASSETS = new Set([
   '/i18n.js',
   '/theme-init.js',
   '/style.css',
-  '/discord-symbol.png',
+  '/discord-symbol.svg',
 ]);
 
 async function route(req, res) {
