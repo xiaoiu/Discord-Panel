@@ -1,0 +1,249 @@
+name: Release Source Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本号（留空则自动读取 VERSION 文件，例如 v1.3.2）'
+        required: false
+        type: string
+      publish_release:
+        description: '同时发布到 GitHub Releases（取消勾选则仅生成 Workflow 产物）'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: '标记为预发布版本（Pre-release）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-and-release:
+    name: Build Clean Source & README Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies for verification
+        run: npm ci --ignore-scripts
+
+      - name: Run syntax checks and unit tests
+        run: |
+          npm run check
+          npm test
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            RAW_VERSION="$(awk -F= '/^VERSION=/{print $2}' VERSION | tr -d '[:space:]')"
+            if [ -z "$RAW_VERSION" ]; then
+              echo "Error: failed to read VERSION file" >&2
+              exit 1
+            fi
+            TAG="v${RAW_VERSION#v}"
+          fi
+
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "Error: invalid release tag '$TAG' (expected format like v1.3.2)" >&2
+            exit 1
+          fi
+
+          VERSION_CLEAN="${TAG#v}"
+          PACKAGE_BASENAME="Discord-Panel-${VERSION_CLEAN}"
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION_CLEAN}"
+            echo "package_basename=${PACKAGE_BASENAME}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Stage clean source code and README.md only
+        shell: bash
+        env:
+          PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
+        run: |
+          set -euo pipefail
+          STAGE_ROOT="dist/stage/${PACKAGE_BASENAME}"
+          RELEASE_DIR="dist/release"
+
+          rm -rf dist
+          mkdir -p "$STAGE_ROOT" "$RELEASE_DIR"
+
+          # 严格白名单：仅包含应用源码、运行/部署脚本、依赖清单与根目录 README.md
+          ALLOWLIST_FILES=(
+            "README.md"
+            "VERSION"
+            "package.json"
+            "package-lock.json"
+            "server.js"
+            "bot-index.js"
+            "admin-identity.js"
+            "history-schema.js"
+            "deploy.sh"
+            "uninstall.sh"
+          )
+
+          ALLOWLIST_DIRS=(
+            "bot"
+            "lib"
+            "routes"
+            "public"
+            "tools"
+          )
+
+          for file in "${ALLOWLIST_FILES[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "Error: required source file missing: $file" >&2
+              exit 1
+            fi
+            cp -p "$file" "${STAGE_ROOT}/${file}"
+          done
+
+          for dir in "${ALLOWLIST_DIRS[@]}"; do
+            if [ ! -d "$dir" ]; then
+              echo "Error: required source directory missing: $dir" >&2
+              exit 1
+            fi
+            cp -R "$dir" "${STAGE_ROOT}/${dir}"
+          done
+
+          # 清理任何潜在的系统垃圾文件或敏感运行时文件
+          find "$STAGE_ROOT" -type f \( \
+            -name '.DS_Store' -o \
+            -name 'Thumbs.db' -o \
+            -name '*.sqlite*' -o \
+            -name '*.db*' -o \
+            -name '*.key' -o \
+            -name '*.pem' -o \
+            -name '.env*' -o \
+            -name '*.log' \
+          \) -delete
+
+      - name: Verify release package boundaries
+        shell: bash
+        env:
+          PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
+        run: |
+          set -euo pipefail
+          STAGE_ROOT="dist/stage/${PACKAGE_BASENAME}"
+
+          # 必须存在根目录 README.md 和核心入口文件
+          test -f "${STAGE_ROOT}/README.md"
+          test -f "${STAGE_ROOT}/server.js"
+          test -f "${STAGE_ROOT}/bot-index.js"
+          test -f "${STAGE_ROOT}/package.json"
+
+          # 严禁出现排除项
+          FORBIDDEN_PATHS=(
+            ".git"
+            ".github"
+            ".gitignore"
+            ".venv"
+            "docs"
+            "tests"
+            "node_modules"
+            "start-panel.sh"
+          )
+          for p in "${FORBIDDEN_PATHS[@]}"; do
+            if [ -e "${STAGE_ROOT}/${p}" ]; then
+              echo "Error: forbidden path found in release package: ${p}" >&2
+              exit 1
+            fi
+          done
+
+          # 仅允许根目录存在 README.md，不允许携带其他 Markdown 文档
+          EXTRA_MD="$(cd "$STAGE_ROOT" && find . -type f -name '*.md' ! -path './README.md')"
+          if [ -n "$EXTRA_MD" ]; then
+            echo "Error: unexpected Markdown files found in release package:" >&2
+            echo "$EXTRA_MD" >&2
+            exit 1
+          fi
+
+          echo "=== Packaged files ==="
+          (cd "$STAGE_ROOT" && find . -type f | LC_ALL=C sort)
+
+      - name: Create release archives and SHA256 checksums
+        shell: bash
+        env:
+          PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="$(pwd)/dist/release"
+
+          tar -C dist/stage -czf "${RELEASE_DIR}/${PACKAGE_BASENAME}.tar.gz" "${PACKAGE_BASENAME}"
+          (cd dist/stage && zip -qr "${RELEASE_DIR}/${PACKAGE_BASENAME}.zip" "${PACKAGE_BASENAME}")
+
+          (
+            cd "$RELEASE_DIR"
+            sha256sum "${PACKAGE_BASENAME}.tar.gz" "${PACKAGE_BASENAME}.zip" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.package_basename }}
+          path: |
+            dist/release/${{ steps.meta.outputs.package_basename }}.tar.gz
+            dist/release/${{ steps.meta.outputs.package_basename }}.zip
+            dist/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
+          PRERELEASE: ${{ inputs.prerelease == true }}
+        run: |
+          set -euo pipefail
+          FILES=(
+            "dist/release/${PACKAGE_BASENAME}.tar.gz"
+            "dist/release/${PACKAGE_BASENAME}.zip"
+            "dist/release/SHA256SUMS.txt"
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            EXTRA_ARGS=(--generate-notes --target "${GITHUB_SHA}")
+            if [ "$PRERELEASE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "Discord Panel ${TAG}" \
+              "${EXTRA_ARGS[@]}"
+          fi
