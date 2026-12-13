@@ -59,6 +59,7 @@ function validateConfig(candidate) {
       name: String(w.name || ''),
       url: String(w.url),
       enabled: Boolean(w.enabled),
+      ownerUsername: String(w.ownerUsername || ''),
     }));
   const dryRun = typeof candidate.dryRun === 'boolean'
     ? candidate.dryRun

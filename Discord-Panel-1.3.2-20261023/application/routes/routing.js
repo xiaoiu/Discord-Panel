@@ -19,6 +19,7 @@ const {
   buildTemplateXlsxBuffer,
   resolveConflictForRouting,
 } = require('../lib/volunteer-routing');
+const { visibleWebhookTargets, canViewWebhookTarget } = require('../lib/access-policy');
 
 function formatConflictMessageRow(row) {
   let managers = [];
@@ -60,6 +61,30 @@ function listConflictMessagesForViewer(db, viewer) {
   return formatted.filter((m) => m.conflictManagers.some((name) => String(name).toLowerCase() === me));
 }
 
+function listWebhookAlertsForViewer(db, viewer) {
+  // Dedicated Webhook failures are reported to the BOSS (all alerts) and to
+  // the volunteer's assigned middle Admin (only their own alerts).
+  const rows = db
+    .prepare(`SELECT * FROM received_messages
+              WHERE make_status = 'dedicated_target_unavailable'
+              ORDER BY created_at DESC LIMIT 100`)
+    .all();
+  const formatted = rows.map((row) => ({
+    id: row.message_id,
+    guildId: row.guild_id,
+    channelId: row.channel_id,
+    timestamp: row.created_at,
+    userId: row.user_id,
+    displayName: row.display_name || row.global_name || row.username || row.user_id,
+    content: row.content || '',
+    routingManager: row.routing_manager || null,
+    reason: '专属 Webhook 目标失效，消息已停发（未广播给其他目标），请检查该目标配置',
+  }));
+  if (isBoss(viewer.role)) return formatted;
+  const me = String(viewer.username || '').toLowerCase();
+  return formatted.filter((a) => String(a.routingManager || '').toLowerCase() === me);
+}
+
 async function routeRouting(method, pathname, req, res) {
   if (!pathname.startsWith('/api/routing')) return false;
 
@@ -84,15 +109,19 @@ async function routeRouting(method, pathname, req, res) {
   if (method === 'GET' && pathname === '/api/routing') {
     const routes = listRoutesForViewer(db, session);
     const conflictMessages = listConflictMessagesForViewer(db, session);
+    const webhookAlerts = listWebhookAlertsForViewer(db, session);
     const usersData = await readUsers();
     const managers = usersData.users
       .filter((u) => !u.disabled && !u.hidden && ['admin', 'manager'].includes(u.role))
       .map((u) => ({ username: u.username, role: u.role }));
     const config = await readConfig();
-    const webhookTargets = (config.webhookTargets || []).map((w) => ({
+    // Middle Admins only see (and can only pick) their own Webhook targets;
+    // the BOSS sees all of them.
+    const webhookTargets = visibleWebhookTargets(session, config.webhookTargets || []).map((w) => ({
       id: w.id,
       name: w.name,
       enabled: Boolean(w.enabled),
+      ownerUsername: String(w.ownerUsername || ''),
     }));
 
     // Build distinct conflicted user summary
@@ -118,6 +147,7 @@ async function routeRouting(method, pathname, req, res) {
       routes,
       conflictUsers: [...conflictUserMap.values()],
       conflictMessages,
+      webhookAlerts,
       managers,
       webhookTargets,
     });
@@ -167,6 +197,15 @@ async function routeRouting(method, pathname, req, res) {
     const targetManager = isBoss(session.role)
       ? (String(body.managerUsername || '').trim() || session.username)
       : session.username;
+    const requestedTargetId = String(body.webhookTargetId || '').trim();
+    if (requestedTargetId) {
+      const config = await readConfig();
+      const target = (config.webhookTargets || []).find((w) => w.id === requestedTargetId);
+      if (!target) throw new HttpError(400, '所选 Webhook 目标不存在');
+      if (!canViewWebhookTarget(session, target)) {
+        throw new HttpError(403, '无权使用其他管理员的 Webhook 目标');
+      }
+    }
     let lookup;
     try {
       lookup = upsertVolunteerRoute(db, {

@@ -2,6 +2,7 @@
 const { HttpError, json } = require('../lib/http-util');
 const { getHistoryDb, readConfig, isSnowflake } = require('../lib/store');
 const { requireSession } = require('../lib/session');
+const { isBossRole, canViewChannel } = require('../lib/access-policy');
 
 function encodeHistoryCursor(row) {
   return Buffer.from(JSON.stringify([row.created_at, row.message_id])).toString('base64url');
@@ -22,7 +23,7 @@ function decodeHistoryCursor(cursor) {
 
 async function routeHistory(method, pathname, req, res, url) {
   if (!pathname.startsWith('/api/history')) return false;
-  await requireSession(req);
+  const session = await requireSession(req);
   const historyDb = getHistoryDb();
 
   if (method === 'GET' && pathname === '/api/history/channels') {
@@ -42,7 +43,14 @@ async function routeHistory(method, pathname, req, res, url) {
         channels.set(row.channel_id, { id: row.channel_id, type: row.parent_id ? 'Thread' : '频道' });
       }
     }
-    return json(res, 200, { channels: [...channels.values()] });
+    // Temporary channel authorization: BOSS sees every channel; a middle
+    // Admin only sees channels registered in the panel configuration.
+    const visible = [...channels.values()].filter((channel) => {
+      if (isBossRole(session.role)) return true;
+      const archivedRow = archived.find((row) => row.channel_id === channel.id);
+      return canViewChannel(session, server, channel.id, archivedRow?.parent_id || null);
+    });
+    return json(res, 200, { channels: visible });
   }
 
   if (method === 'GET' && pathname === '/api/history') {
@@ -53,8 +61,21 @@ async function routeHistory(method, pathname, req, res, url) {
       throw new HttpError(400, '服务器或频道 ID 无效');
     }
     const config = await readConfig();
-    if (!config.servers.some((s) => s.guildId === guildId)) {
+    const server = config.servers.find((s) => s.guildId === guildId);
+    if (!server) {
       throw new HttpError(403, '该服务器尚未加入面板配置');
+    }
+    // Temporary channel authorization (volunteer routing not finalized):
+    // BOSS may query any channel; a middle Admin may only query channels
+    // registered in the configuration (threads under a registered parent
+    // channel included). Everyone else is denied.
+    if (!isBossRole(session.role)) {
+      const parentRow = historyDb
+        .prepare('SELECT parent_id FROM received_messages WHERE guild_id = ? AND channel_id = ? AND parent_id IS NOT NULL LIMIT 1')
+        .get(guildId, channelId);
+      if (!canViewChannel(session, server, channelId, parentRow?.parent_id || null)) {
+        throw new HttpError(403, '无权查询该频道（未在配置中登记或权限不足）');
+      }
     }
     const rows = before
       ? (() => {

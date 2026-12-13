@@ -17,6 +17,7 @@ const {
   normalizeMessageLanguage,
 } = require('./paths');
 const { HttpError } = require('./http-util');
+const { isBossRole, canViewWebhookTarget, visibleWebhookTargets } = require('./access-policy');
 
 async function atomicWrite(file, data, mode = 0o660) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -185,7 +186,10 @@ function maskUrl(value) {
   }
 }
 
-function sanitizeConfig(config) {
+function sanitizeConfig(config, viewer = null) {
+  // Webhook visibility: BOSS sees every target; a middle Admin only sees
+  // their own; legacy unowned targets are BOSS-only until assigned.
+  const targets = viewer ? visibleWebhookTargets(viewer, config.webhookTargets) : config.webhookTargets;
   return {
     servers: config.servers.map((s) => ({
       guildId: s.guildId,
@@ -193,12 +197,13 @@ function sanitizeConfig(config) {
       channelIds: s.channelIds,
       threadIds: s.threadIds,
     })),
-    webhookTargets: config.webhookTargets.map((w) => ({
+    webhookTargets: targets.map((w) => ({
       id: w.id,
       name: w.name,
       enabled: Boolean(w.enabled),
       configured: Boolean(w.url),
       maskedUrl: maskUrl(w.url),
+      ownerUsername: String(w.ownerUsername || ''),
     })),
     routing: { enabled: false, mappings: [] },
     messageLanguage: normalizeMessageLanguage(config.messageLanguage),
@@ -254,7 +259,7 @@ async function writeConfig(config) {
   await atomicWrite(CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 0o660);
 }
 
-async function saveBotConfig(body) {
+async function saveBotConfig(body, viewer = null) {
   const previous = await readConfig();
   if (!Array.isArray(body.servers) || body.servers.length > 20) {
     throw new HttpError(400, '服务器列表格式无效');
@@ -276,22 +281,49 @@ async function saveBotConfig(body) {
     throw new HttpError(400, 'Webhook 目标列表格式无效');
   }
   const oldTargets = new Map(previous.webhookTargets.map((w) => [w.id, w]));
-  const webhookTargets = body.webhookTargets.map((w) => {
+  const boss = !viewer || isBossRole(viewer.role);
+  const submittedIds = new Set();
+  const submittedTargets = body.webhookTargets.map((w) => {
     const id = String(w.id || '').trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new HttpError(400, 'Webhook 目标 ID 无效');
+    if (submittedIds.has(id)) throw new HttpError(400, 'Webhook 目标 ID 不能重复');
+    submittedIds.add(id);
     const old = oldTargets.get(id);
+    // A middle Admin may only create/edit their own targets; touching
+    // another Admin's (or an unassigned legacy) target is rejected.
+    if (!boss && old && !canViewWebhookTarget(viewer, old)) {
+      throw new HttpError(403, '无权修改其他管理员的 Webhook 目标');
+    }
     const suppliedUrl = String(w.url || '').trim();
     const url = suppliedUrl ? validMakeUrl(suppliedUrl) : (old?.url || '');
     if (!url) {
       throw new HttpError(400, `请为“${String(w.name || 'Webhook').slice(0, 40)}”填写 Make Webhook 地址`);
+    }
+    // Ownership: BOSS may assign/reassign; a middle Admin's targets are
+    // always owned by themselves; existing ownership is otherwise kept.
+    let ownerUsername = String(old?.ownerUsername || '').trim();
+    if (boss && w.ownerUsername !== undefined) {
+      ownerUsername = String(w.ownerUsername || '').trim().slice(0, 64);
+    } else if (!boss) {
+      ownerUsername = String(viewer.username || '').trim();
     }
     return {
       id,
       name: String(w.name || 'Make 目标').trim().slice(0, 80) || 'Make 目标',
       url,
       enabled: Boolean(w.enabled),
+      ownerUsername,
     };
   });
+  // A middle Admin's form only contains their own targets, so targets they
+  // cannot see must be preserved instead of being wiped by the full replace.
+  const preservedTargets = boss
+    ? []
+    : previous.webhookTargets.filter((w) => !canViewWebhookTarget(viewer, w));
+  const webhookTargets = [...preservedTargets, ...submittedTargets];
+  if (webhookTargets.length > 20) {
+    throw new HttpError(400, 'Webhook 目标列表格式无效');
+  }
   const newConfig = {
     servers,
     webhookTargets,

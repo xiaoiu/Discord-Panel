@@ -2,6 +2,7 @@
 const { currentDryRun } = require('./config');
 const { resolveName, buildMakePayload, sendReceipt } = require('./identity');
 const { forwardToMake } = require('./make-forward');
+const { selectForwardTargets } = require('../lib/access-policy');
 
 const MAX_SEEN_MESSAGE_IDS = 2000;
 const seenMessageIds = new Set();
@@ -70,7 +71,7 @@ function buildInitialRecord({ message, botMentioned, contentForMake, liveConfig 
   };
 }
 
-function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, lookupRouting = null }) {
+function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, lookupRouting = null, onWebhookAlert = null }) {
   return async function handleMessage(message) {
     if (!message.inGuild()) return;
 
@@ -174,11 +175,35 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       return;
     }
 
-    let targets = liveConfig.webhookTargets.filter((target) => target.enabled && target.url);
-    if (routing.status === 'matched' && routing.webhookTargetId) {
-      const dedicated = targets.filter((t) => t.id === routing.webhookTargetId);
-      if (dedicated.length) targets = dedicated;
+    const selection = selectForwardTargets(liveConfig.webhookTargets, routing);
+    if (selection.dedicatedUnavailable) {
+      // Fail closed: the volunteer's dedicated Webhook target is missing or
+      // disabled. Never fall back to broadcasting to all enabled targets.
+      // Report to the BOSS and to the volunteer's assigned middle Admin:
+      // the persisted make_status surfaces in the panel routing view for
+      // exactly those viewers, and the structured log/alert hook fires now.
+      historyRecord.makeStatus = 'dedicated_target_unavailable';
+      historyRecord.makeTargetCount = 0;
+      historyRecord.processedAt = new Date().toISOString();
+      persistHistory(historyRecord);
+      const alert = {
+        type: 'dedicated_webhook_target_unavailable',
+        messageId: message.id,
+        guildId: message.guildId,
+        channelId: message.channelId,
+        volunteerUserId: message.author.id,
+        volunteerName: names.volunteerName,
+        routingManager: routing.manager || null,
+        dedicatedTargetId: selection.dedicatedTargetId,
+        alertRecipients: ['BOSS', routing.manager].filter(Boolean),
+      };
+      console.error('[webhook-alert] Dedicated target unavailable; message held, NOT broadcast', alert);
+      if (typeof onWebhookAlert === 'function') {
+        try { onWebhookAlert(alert); } catch { /* alerting must not break handling */ }
+      }
+      return;
     }
+    const targets = selection.targets;
     historyRecord.makeTargetCount = targets.length;
 
     if (currentDryRun()) {

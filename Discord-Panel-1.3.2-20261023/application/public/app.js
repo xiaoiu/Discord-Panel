@@ -113,18 +113,6 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const loginScreen = $('#login-screen');
 const appShell = $('#app-shell');
-function updateTlsStatus() {
-  // The panel itself speaks plain HTTP upstream; TLS is terminated by the
-  // reverse proxy, so the browser's own scheme is the ground truth here.
-  const secure = window.location.protocol === 'https:';
-  const box = $('#tls-status');
-  const sub = $('#tls-status-sub');
-  const footer = $('#tls-footer');
-  if (box) box.title = secure ? '控制面板在线 · HTTPS TLS 已启用' : '控制面板在线 · HTTP 暂未启用 TLS';
-  if (sub) sub.textContent = secure ? 'HTTPS · TLS 已启用' : 'HTTP · 暂未启用 TLS';
-  if (footer) footer.textContent = secure ? 'HTTPS 加密连接' : 'HTTP 明文连接 · 请避免在不可信网络登录';
-}
-updateTlsStatus();
 const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', collaboration: '账户与协作', audit: '操作记录' };
 
 function escapeHtml(value) {
@@ -954,10 +942,10 @@ function renderHistory(animate = false) {
     author.textContent = message.author.username && shownName !== message.author.username ? `${localizedName} (@${message.author.username})` : localizedName;
     meta.append(avatar, author);
     if (message.author.bot) { const bot = document.createElement('span'); bot.className = 'message-bot'; bot.textContent = 'BOT'; meta.append(bot); }
-    const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已裁决' };
+    const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', dedicated_target_unavailable: '专属 Webhook 失效 · 已停发未广播', conflict_resolved: '冲突已裁决' };
     const stateClass = message.makeStatus === 'sent' || message.makeStatus === 'conflict_resolved'
       ? ' state-sent'
-      : message.makeStatus === 'dry_run' || message.makeStatus === 'routing_conflict'
+      : message.makeStatus === 'dry_run' || message.makeStatus === 'routing_conflict' || message.makeStatus === 'dedicated_target_unavailable'
         ? ' state-dry'
         : (message.makeStatus === 'failed' || message.makeStatus === 'partial_failure')
           ? ' state-error'
@@ -1282,12 +1270,44 @@ function renderConflictMessages() {
   const pill = $('#conflict-msg-count-pill');
   if (!root || !routingData) return;
   const list = routingData.conflictMessages || [];
+  const alerts = routingData.webhookAlerts || [];
   if (pill) {
-    pill.hidden = !list.length;
-    pill.textContent = `⚠️ ${list.length} 条待确认`;
+    pill.hidden = !(list.length + alerts.length);
+    pill.textContent = `⚠️ ${list.length + alerts.length} 条待处理`;
   }
   root.replaceChildren();
-  if (!list.length) {
+  // Dedicated Webhook failures: visible to the BOSS and the assigned
+  // middle Admin only (filtered server-side).
+  for (const alert of alerts) {
+    const card = document.createElement('article');
+    card.className = 'conflict-card';
+    const head = document.createElement('div');
+    head.className = 'conflict-card-head';
+    const warn = document.createElement('span');
+    warn.className = 'conflict-badge';
+    warn.textContent = '⚠️ 专属 Webhook 失效 · 已停发';
+    const author = document.createElement('strong');
+    author.textContent = `${alert.displayName} (UserID: ${alert.userId})`;
+    const mgrInfo = document.createElement('span');
+    mgrInfo.className = 'pill neutral';
+    mgrInfo.textContent = `负责中层：${alert.routingManager || '未指定'}（已同步告知 BOSS）`;
+    const time = document.createElement('time');
+    time.className = 'message-time';
+    time.textContent = formatAuditTime(alert.timestamp);
+    head.append(warn, author, mgrInfo, time);
+    const body = document.createElement('div');
+    body.className = 'conflict-card-content';
+    body.textContent = alert.reason || '专属 Webhook 目标失效，消息已停发，未广播给其他目标。';
+    const bar = document.createElement('div');
+    bar.className = 'conflict-resolve-bar';
+    const hint = document.createElement('span');
+    hint.className = 'field-hint';
+    hint.textContent = `消息 ID: ${alert.id} · 频道: ${alert.channelId}`;
+    bar.append(hint);
+    card.append(head, body, bar);
+    root.append(card);
+  }
+  if (!list.length && !alerts.length) {
     root.innerHTML = '<div class="empty-state"><strong>当前没有待确认的冲突消息</strong><p>当同一 UserID 同时存在于多位管理员名单中且收到消息时，系统会自动拦截转发、保留消息并标记黄色警告 ⚠️ 在此等待上级确认。</p></div>';
     return;
   }

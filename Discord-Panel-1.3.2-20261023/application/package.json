@@ -9,7 +9,8 @@
   "scripts": {
     "start:panel": "node server.js",
     "start:bot": "node bot-index.js",
-    "check": "node --check server.js && node --check bot-index.js && node --check lib/store.js && node --check bot/message-handler.js"
+    "check": "node --check server.js && node --check bot-index.js && node --check lib/store.js && node --check lib/access-policy.js && node --check routes/history.js && node --check routes/config.js && node --check routes/routing.js && node --check bot/message-handler.js",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "discord.js": "^14.16.3",

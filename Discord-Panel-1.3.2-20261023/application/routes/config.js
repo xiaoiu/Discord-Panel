@@ -23,7 +23,7 @@ async function routeConfig(method, pathname, req, res) {
 
   if (method === 'GET' && pathname === '/api/config') {
     const config = await readConfig();
-    return json(res, 200, sanitizeConfig(config));
+    return json(res, 200, sanitizeConfig(config, session));
   }
 
   if (method === 'POST' && pathname === '/api/message-language') {
@@ -57,7 +57,7 @@ async function routeConfig(method, pathname, req, res) {
     checkCsrf(req, session);
     requireConfigManager(session);
     const body = await readBody(req);
-    const result = await saveBotConfig(body);
+    const result = await saveBotConfig(body, session);
     if (result.changed) {
       accounts.audit({
         actor: session.username,
@@ -73,7 +73,7 @@ async function routeConfig(method, pathname, req, res) {
     return json(res, 200, {
       ok: true,
       changed: result.changed,
-      config: sanitizeConfig(result.config),
+      config: sanitizeConfig(result.config, session),
     });
   }
 
