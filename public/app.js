@@ -19,10 +19,34 @@ function applyTheme(theme, persistSession = false) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   syncThemeMeta(dark, persistSession);
 }
+const TOAST_SOURCE = Object.freeze({
+  routing: '来自志愿者路由',
+  accounts: '来自面板账户',
+  servers: '来自服务器与频道',
+  webhooks: '来自 Make Webhook',
+  security: '来自安全模式',
+  password: '来自账户与密码',
+  overview: '来自运行总览',
+  history: '来自消息历史',
+  audit: '来自操作记录',
+  theme: '来自外观主题',
+});
+function defaultToastSource() {
+  const page = document.body?.dataset?.page || 'overview';
+  if (page === 'routing') return TOAST_SOURCE.routing;
+  if (page === 'accounts') return TOAST_SOURCE.accounts;
+  if (page === 'configuration') return TOAST_SOURCE.servers;
+  if (page === 'webhooks') return TOAST_SOURCE.webhooks;
+  if (page === 'collaboration') return TOAST_SOURCE.password;
+  if (page === 'history') return TOAST_SOURCE.history;
+  if (page === 'audit') return TOAST_SOURCE.audit;
+  return TOAST_SOURCE.overview;
+}
 function notifyThemeChange(dark) {
-  showToast('可以通过点击左上角Discord图标进行切换', {
-    title: dark ? '已切换到深色模式' : '已切换到浅色模式',
-  });
+  showToast(
+    dark ? '已切换到深色模式，可通过点击左上角 Discord 图标切换' : '已切换到浅色模式，可通过点击左上角 Discord 图标切换',
+    { title: TOAST_SOURCE.theme, type: 'info' },
+  );
 }
 let themeTransitionBusy = false;
 let pendingSystemTheme = null;
@@ -173,15 +197,18 @@ function showToast(message, options = false) {
   const stack = $('#toast');
   if (!stack) return;
   const isObj = options && typeof options === 'object';
-  const error = isObj ? Boolean(options.error) : Boolean(options);
+  const error = isObj ? (options.type === 'error' || Boolean(options.error)) : Boolean(options);
+  const type = isObj && ['success', 'warning', 'error', 'info'].includes(options.type)
+    ? options.type
+    : (error ? 'error' : 'success');
   const customTitle = isObj && options.title ? options.title : null;
   const duration = isObj && Number.isFinite(options.duration) ? options.duration : 4200;
   const slot = document.createElement('div');
   slot.className = 'toast-slot';
   const item = document.createElement('div');
-  item.className = `toast-item${error ? ' error' : ''}`;
+  item.className = `toast-item ${type}${type === 'error' ? '' : (error ? ' error' : '')}`;
   item.innerHTML = `<div class="win10-toast-header"><span class="win10-toast-app-icon" aria-hidden="true"><img src="/discord-symbol.svg" alt="" width="11" height="9"></span><span class="win10-toast-app-name">Discord 志愿者控制台</span><button class="win10-toast-dismiss" type="button" aria-label="关闭通知" title="关闭通知"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 2.2 9.8 9.8M9.8 2.2 2.2 9.8"></path></svg></button></div><div class="win10-toast-body"><strong class="win10-toast-title"></strong><p class="win10-toast-message"></p></div>`;
-  item.querySelector('.win10-toast-title').textContent = customTitle || (error ? '操作未完成' : '系统通知');
+  item.querySelector('.win10-toast-title').textContent = customTitle || defaultToastSource();
   item.querySelector('.win10-toast-message').textContent = message;
   slot.append(item);
   stack.append(slot);
@@ -332,6 +359,10 @@ function showApp() {
   const configGroup = $('#nav-group-config');
   if (configGroup) configGroup.hidden = !canManage;
   const page = document.body.dataset.page || 'overview';
+  const mobileSaveBtn = $('#mobile-save-config');
+  if (mobileSaveBtn) {
+    mobileSaveBtn.hidden = !((page === 'configuration' && isBoss) || (page === 'webhooks' && canManage));
+  }
   if ((page === 'configuration' && !isBoss) || (page === 'accounts' && !isAccountManager) || (['webhooks', 'routing', 'audit'].includes(page) && !canManage)) {
     window.location.replace('/');
     return;
@@ -344,7 +375,7 @@ function showApp() {
   if (['overview', 'history', 'configuration', 'webhooks'].includes(page)) {
     loadConfig().then(() => {
       if (page === 'history') loadHistoryServers();
-    }).catch((e) => showToast(e.message, true));
+    }).catch((e) => showToast(e.message, { title: defaultToastSource(), type: 'error' }));
   }
   if (page === 'accounts' && isAccountManager) {
     loadUsers();
@@ -487,7 +518,7 @@ async function loadOverview() {
     animateNumber($('#metric-channels'), s.monitoredChannelCount);
     animateNumber($('#metric-threads'), s.monitoredThreadCount);
     animateNumber($('#metric-webhooks'), s.webhookTargetCount);
-  } catch (e) { showToast(e.message, true); }
+  } catch (e) { showToast(e.message, { title: TOAST_SOURCE.overview, type: 'error' }); }
 }
 // 卡片移除：先锁定高度再平滑收起，结束后再真正删除数据；移除期间忽略重复点击
 let cardLeaving = false;
@@ -566,16 +597,23 @@ function previewSecurityEffort(dryRun) {
   }
 }
 
+let securityDialogOpening = false;
 async function openSecurityModeChooser() {
-  if (!canManageGlobalConfig() || !$('#security-mode-dialog')) return;
-  if (!configData) {
-    try { await loadConfig(); } catch (e) { showToast(e.message, true); return; }
-  }
+  if (!canManageGlobalConfig() || !$('#security-mode-dialog') || securityDialogOpening) return;
   const dialog = $('#security-mode-dialog');
-  const currentDryRun = configData?.dryRun !== false;
-  $('#security-mode-current').textContent = `当前状态：${currentDryRun ? '安全模式已开启' : '安全模式已关闭'}`;
-  previewSecurityEffort(currentDryRun);
-  dialog.showModal();
+  if (dialog.open) return;
+  securityDialogOpening = true;
+  try {
+    if (!configData) {
+      try { await loadConfig(); } catch (e) { showToast(e.message, { title: TOAST_SOURCE.security, type: 'error' }); return; }
+    }
+    const currentDryRun = configData?.dryRun !== false;
+    $('#security-mode-current').textContent = `当前状态：${currentDryRun ? '安全模式已开启' : '安全模式已关闭'}`;
+    previewSecurityEffort(currentDryRun);
+    if (!dialog.open) dialog.showModal();
+  } finally {
+    securityDialogOpening = false;
+  }
 }
 async function setSecurityMode(dryRun) {
   if (!canManageGlobalConfig()) return;
@@ -589,9 +627,12 @@ async function setSecurityMode(dryRun) {
     configData.dryRun = result.dryRun;
     renderSecurityMode(result.dryRun);
     closeDialog($('#security-mode-dialog'));
-    showToast(result.dryRun ? '安全模式已开启；Bot 将阻止所有 Make 请求。' : '安全模式已关闭；Bot 将向已配置的 Make Webhook 发送真实消息。');
+    showToast(
+      result.dryRun ? '安全模式已开启；Bot 将阻止所有 Make 请求。' : '安全模式已关闭；Bot 将向已配置的 Make Webhook 发送真实消息。',
+      { title: TOAST_SOURCE.security, type: result.dryRun ? 'success' : 'warning' },
+    );
     if ($('#view-overview')) await loadOverview();
-  } catch (error) { showToast(error.message, true); }
+  } catch (error) { showToast(error.message, { title: TOAST_SOURCE.security, type: 'error' }); }
   finally {
     controls.forEach((button) => button.disabled = false);
     previewSecurityEffort(configData?.dryRun !== false);
@@ -619,10 +660,13 @@ $('#bot-message-language')?.addEventListener('change', async (event) => {
     const result = await api('/api/message-language', { method: 'POST', body: JSON.stringify({ messageLanguage: select.value }) });
     configData.messageLanguage = result.messageLanguage;
     select.value = result.messageLanguage;
-    showToast(window.panelI18n.text(result.changed ? '机器人消息语言已更新。' : '机器人消息语言未发生变化。'));
+    showToast(
+      result.changed ? '机器人消息语言已更新。' : '机器人消息语言未发生变化。',
+      { title: TOAST_SOURCE.overview, type: result.changed ? 'success' : 'warning' },
+    );
   } catch (error) {
     select.value = previous;
-    showToast(error.message, true);
+    showToast(error.message, { title: TOAST_SOURCE.overview, type: 'error' });
   } finally { select.disabled = !canManageGlobalConfig(); }
 });
 async function checkRootBootstrapStatus() {
@@ -661,10 +705,10 @@ $('#root-bootstrap-form')?.addEventListener('submit', async (event) => {
 $('#root-bootstrap-copy')?.addEventListener('click', async () => {
   try {
     const ok = await window.httpCompat.copyText($('#root-bootstrap-password-value').textContent);
-    if (ok) showToast('Root 密码已复制。请立即保存在密码管理器中。');
-    else showToast('无法自动复制，请手动复制当前显示的密码。', true);
+    if (ok) showToast('Root 密码已复制。请立即保存在密码管理器中。', { title: TOAST_SOURCE.password, type: 'success' });
+    else showToast('无法自动复制，请手动复制当前显示的密码。', { title: TOAST_SOURCE.password, type: 'error' });
   } catch {
-    showToast('无法自动复制，请手动复制当前显示的密码。', true);
+    showToast('无法自动复制，请手动复制当前显示的密码。', { title: TOAST_SOURCE.password, type: 'error' });
   }
 });
 $('#root-bootstrap-close')?.addEventListener('click', () => {
@@ -760,6 +804,8 @@ mainScrollContainer?.addEventListener('scroll', syncTopbarScrollState, { passive
 window.addEventListener('scroll', syncTopbarScrollState, { passive: true });
 
 function markConfigDirty(dirty) {
+  const mobileSaveBtn = $('#mobile-save-config');
+  if (mobileSaveBtn) mobileSaveBtn.classList.toggle('is-dirty', Boolean(dirty));
   $$('.save-row').forEach((row) => {
     row.classList.toggle('is-dirty', Boolean(dirty));
     let badge = row.querySelector('.dirty-badge');
@@ -776,14 +822,43 @@ function markConfigDirty(dirty) {
 
 let badgeClickCount = 0;
 let badgeClickAt = 0;
-$('#user-badge')?.addEventListener('click', () => {
-  if (!canManageGlobalConfig()) return;
+let badgeDownPoint = null;
+let badgeLastPointerTrigger = 0;
+function handleUserBadgeTap() {
   const now = Date.now();
-  if (now - badgeClickAt > 1400) badgeClickCount = 0;
+  if (now - badgeClickAt > 2000) badgeClickCount = 0;
   badgeClickAt = now;
   badgeClickCount += 1;
-  if (badgeClickCount >= 5) { badgeClickCount = 0; openSecurityModeChooser(); }
-});
+  if (badgeClickCount >= 5) {
+    badgeClickCount = 0;
+    if (!canManageGlobalConfig()) {
+      showToast('仅 BOSS / Root 账户可调节安全模式。', { title: TOAST_SOURCE.security, type: 'error' });
+      return;
+    }
+    openSecurityModeChooser();
+  }
+}
+const userBadgeBtn = $('#user-badge');
+if (userBadgeBtn) {
+  userBadgeBtn.addEventListener('pointerdown', (event) => {
+    if (event.isPrimary === false) return;
+    badgeDownPoint = { x: event.clientX, y: event.clientY };
+  });
+  userBadgeBtn.addEventListener('pointerup', (event) => {
+    if (event.isPrimary === false || !badgeDownPoint) return;
+    const dx = Math.abs(event.clientX - badgeDownPoint.x);
+    const dy = Math.abs(event.clientY - badgeDownPoint.y);
+    badgeDownPoint = null;
+    if (dx > 16 || dy > 16) return;
+    badgeLastPointerTrigger = Date.now();
+    handleUserBadgeTap();
+  });
+  userBadgeBtn.addEventListener('click', () => {
+    // 键盘回车或不支持 PointerEvent 的环境走 click 兜底，避免与 pointerup 重复计数
+    if (Date.now() - badgeLastPointerTrigger < 400) return;
+    handleUserBadgeTap();
+  });
+}
 
 function parseIds(value) {
   return [...new Set(String(value || '').split(/[\s,，;；]+/).map((x) => x.trim()).filter(Boolean))];
@@ -876,7 +951,10 @@ $('#add-webhook')?.addEventListener('click', async () => {
       const routing = await api('/api/routing');
       const managers = routing.managers || [];
       if (!managers.length) {
-        showToast(isMiddleUser() ? '你名下暂无管理者，请先创建下属管理者再添加 Webhook。' : '暂无管理者账号，请先创建管理者再添加 Webhook。', true);
+        showToast(
+          isMiddleUser() ? '你名下暂无管理者，请先创建下属管理者再添加 Webhook。' : '暂无管理者账号，请先创建管理者再添加 Webhook。',
+          { title: TOAST_SOURCE.webhooks, type: 'error' },
+        );
         return;
       }
       const chosen = window.prompt(
@@ -885,9 +963,9 @@ $('#add-webhook')?.addEventListener('click', async () => {
       );
       if (!chosen) return;
       const match = managers.find((m) => m.username.toLowerCase() === chosen.trim().toLowerCase());
-      if (!match) { showToast('该管理者不在你的作用域内。', true); return; }
+      if (!match) { showToast('该管理者不在你的作用域内。', { title: TOAST_SOURCE.webhooks, type: 'error' }); return; }
       ownerUsername = match.username;
-    } catch (e) { showToast(e.message, true); return; }
+    } catch (e) { showToast(e.message, { title: TOAST_SOURCE.webhooks, type: 'error' }); return; }
   }
   configData.webhookTargets.push({ id: window.httpCompat.randomId('target').replace(/[^A-Za-z0-9_-]/g, ''), name: `${ownerUsername}-Webhook ${configData.webhookTargets.length + 1}`, enabled: true, configured: false, maskedUrl: null });
   renderWebhookCards();
@@ -923,21 +1001,26 @@ async function saveConfiguration() {
   }) : (configData.webhookTargets || []).map((target) => ({
     id: target.id, name: target.name, enabled: target.enabled,
   }));
-  const buttons = [$('#save-config-a'), $('#save-config-b')].filter(Boolean);
+  const buttons = [$('#save-config-a'), $('#save-config-b'), $('#mobile-save-config')].filter(Boolean);
   buttons.forEach((button) => button.disabled = true);
+  const configToastSource = serverRoot ? TOAST_SOURCE.servers : TOAST_SOURCE.webhooks;
   try {
     const result = await api('/api/config', { method: 'PUT', body: JSON.stringify({ servers, webhookTargets }) });
     configData = result.config;
     if (serverRoot) renderServerCards();
     if (webhookRoot) renderWebhookCards();
     markConfigDirty(false);
-    showToast(result.changed ? '配置已保存，Bot 将自动加载。' : '配置未发生变化。');
+    showToast(
+      result.changed ? '配置已保存，Bot 将自动加载。' : '配置未发生变化。',
+      { title: configToastSource, type: result.changed ? 'success' : 'warning' },
+    );
     if ($('#view-overview')) await loadOverview();
-  } catch (e) { showToast(e.message, true); }
+  } catch (e) { showToast(e.message, { title: configToastSource, type: 'error' }); }
   finally { buttons.forEach((button) => button.disabled = false); }
 }
 $('#save-config-a')?.addEventListener('click', saveConfiguration);
 $('#save-config-b')?.addEventListener('click', saveConfiguration);
+$('#mobile-save-config')?.addEventListener('click', saveConfiguration);
 
 async function loadHistoryServers() {
   const serverSelect = $('#history-server');
@@ -1351,11 +1434,11 @@ function renderUserList() {
                 }),
               });
               await loadUsers();
-              showToast('账号角色已更新，相关会话已撤销。');
+              showToast('账号角色已更新，相关会话已撤销。', { title: TOAST_SOURCE.accounts, type: 'success' });
             } catch (e) {
               roleSel.value = user.role;
               roleSel.disabled = false;
-              showToast(e.message, true);
+              showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' });
             }
           });
           actions.append(roleSel);
@@ -1382,11 +1465,11 @@ function renderUserList() {
                   body: JSON.stringify({ supervisorUsername: supervisorSel.value || null }),
                 });
                 await loadUsers();
-                showToast('管理者上级中层已更新。');
+                showToast('管理者上级中层已更新。', { title: TOAST_SOURCE.accounts, type: 'success' });
               } catch (e) {
                 supervisorSel.value = user.supervisorUsername || '';
                 supervisorSel.disabled = false;
-                showToast(e.message, true);
+                showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' });
               }
             });
             actions.append(supervisorSel);
@@ -1394,8 +1477,11 @@ function renderUserList() {
         }
         const toggle = document.createElement('button'); toggle.className = `button ${user.disabled ? 'secondary' : 'subtle'}`; toggle.textContent = user.disabled ? '启用' : '停用';
         toggle.addEventListener('click', async () => {
-          try { await api(`/api/users/${encodeURIComponent(user.username)}`, { method: 'PATCH', body: JSON.stringify({ disabled: !user.disabled }) }); await loadUsers(); showToast(user.disabled ? '账户已启用' : '账户已停用'); }
-          catch (e) { showToast(e.message, true); }
+          try {
+            await api(`/api/users/${encodeURIComponent(user.username)}`, { method: 'PATCH', body: JSON.stringify({ disabled: !user.disabled }) });
+            await loadUsers();
+            showToast(user.disabled ? '账户已启用' : '账户已停用', { title: TOAST_SOURCE.accounts, type: 'success' });
+          } catch (e) { showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
         });
         actions.append(toggle);
         const remove = document.createElement('button'); remove.className = 'button subtle danger-text'; remove.textContent = '删除';
@@ -1405,8 +1491,8 @@ function renderUserList() {
           try {
             await api(`/api/users/${encodeURIComponent(user.username)}`, { method: 'DELETE' });
             await loadUsers();
-            showToast('账户已删除，消息历史未受影响。');
-          } catch (e) { remove.disabled = false; showToast(e.message, true); }
+            showToast('账户已删除，消息历史未受影响。', { title: TOAST_SOURCE.accounts, type: 'success' });
+          } catch (e) { remove.disabled = false; showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
         });
         actions.append(remove);
       }
@@ -1424,7 +1510,7 @@ async function loadUsers() {
     accountMiddleManagers = data.middleManagers || [];
     renderAccountCreateOptions();
     renderUserList();
-  } catch (e) { showToast(e.message, true); }
+  } catch (e) { showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
 }
 $('#refresh-users')?.addEventListener('click', loadUsers);
 $('#accounts-search')?.addEventListener('input', renderUserList);
@@ -1447,13 +1533,16 @@ $('#add-user-form')?.addEventListener('submit', async (event) => {
     event.target.reset();
     renderAccountCreateOptions();
     await loadUsers();
-    showToast('账户已创建。请通过安全渠道告知临时密码，并提醒用户首次登录后修改。');
-  } catch (e) { showToast(e.message, true); }
+    showToast('账户已创建。请通过安全渠道告知临时密码，并提醒用户首次登录后修改。', { title: TOAST_SOURCE.accounts, type: 'success' });
+  } catch (e) { showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
 });
 $('#password-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const newPassword = $('#new-password').value;
-  if (newPassword !== $('#confirm-password').value) { showToast('两次输入的新密码不一致。', true); return; }
+  if (newPassword !== $('#confirm-password').value) {
+    showToast('两次输入的密码不一致', { title: TOAST_SOURCE.password, type: 'error' });
+    return;
+  }
   try {
     const currentPassword = $('#current-password').value;
     const [proof, saltsInfo] = await Promise.all([
@@ -1489,8 +1578,8 @@ $('#password-form')?.addEventListener('submit', async (event) => {
     if (result?.csrf) csrfToken = result.csrf;
     event.target.reset();
     loadPasswordHistory();
-    showToast('密码已更新。');
-  } catch (e) { showToast(e.message, true); }
+    showToast('密码已更新。', { title: TOAST_SOURCE.password, type: 'success' });
+  } catch (e) { showToast(e.message, { title: TOAST_SOURCE.password, type: 'error' }); }
 });
 
 let routingData = null;
@@ -1734,11 +1823,11 @@ function renderConflictMessages() {
             resolveRouting: syncCheck.checked,
           }),
         });
-        showToast(`已确认归属给 ${sel.value}，冲突标记已解除。`);
+        showToast(`已确认归属给 ${sel.value}，冲突标记已解除。`, { title: TOAST_SOURCE.routing, type: 'success' });
         await loadRouting();
       } catch (e) {
         btn.disabled = false;
-        showToast(e.message, true);
+        showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
       }
     });
     controls.append(sel, syncLabel, btn);
@@ -1839,11 +1928,11 @@ function renderRoutingList() {
             method: 'POST',
             body: JSON.stringify({ userId: r.userId, targetManager: r.managerUsername, resolveRouting: true }),
           });
-          showToast(`已将 ${r.userId} 确认归属给 ${r.managerUsername}。`);
+          showToast(`已将 ${r.userId} 确认归属给 ${r.managerUsername}。`, { title: TOAST_SOURCE.routing, type: 'success' });
           await loadRouting();
         } catch (e) {
           resolveBtn.disabled = false;
-          showToast(e.message, true);
+          showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
         }
       });
       col4.append(resolveBtn);
@@ -1857,11 +1946,11 @@ function renderRoutingList() {
         delBtn.disabled = true;
         try {
           await api(`/api/routing/entries/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
-          showToast('已移除志愿者路由记录。');
+          showToast('已移除志愿者路由记录。', { title: TOAST_SOURCE.routing, type: 'success' });
           await loadRouting();
         } catch (e) {
           delBtn.disabled = false;
-          showToast(e.message, true);
+          showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
         }
       });
       col4.append(delBtn);
@@ -1883,7 +1972,7 @@ async function loadRouting() {
     renderDedicatedTargetAlerts();
     renderRoutingList();
   } catch (e) {
-    showToast(e.message, true);
+    showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
   }
 }
 
@@ -1911,9 +2000,9 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const fileInput = $('#routing-xlsx-file');
   const file = fileInput?.files?.[0];
-  if (!file) { showToast('请先选择 .xlsx 文件。', true); return; }
-  if (!file.name.toLowerCase().endsWith('.xlsx')) { showToast('仅支持 .xlsx 格式的 Excel 文件。', true); return; }
-  if (file.size > 8 * 1024 * 1024) { showToast('Excel 文件为空或超过 8 MB 限制', true); return; }
+  if (!file) { showToast('请先选择 .xlsx 文件。', { title: TOAST_SOURCE.routing, type: 'error' }); return; }
+  if (!file.name.toLowerCase().endsWith('.xlsx')) { showToast('仅支持 .xlsx 格式的 Excel 文件。', { title: TOAST_SOURCE.routing, type: 'error' }); return; }
+  if (file.size > 8 * 1024 * 1024) { showToast('Excel 文件为空或超过 8 MB 限制', { title: TOAST_SOURCE.routing, type: 'error' }); return; }
   const btn = $('#routing-import-submit');
   const summary = $('#routing-import-summary');
   if (btn) btn.disabled = true;
@@ -1932,17 +2021,17 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
     fileInput.value = '';
     const msg = `成功导入 ${result.imported} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}${result.conflicts?.length ? `，检测到 ${result.conflicts.length} 个跨管理者冲突 UserID` : ''}。`;
     if (summary) summary.textContent = msg;
-    showToast(msg);
+    showToast(msg, { title: TOAST_SOURCE.routing, type: 'success' });
     if (result.conflicts?.length) {
-      showToast('USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的', {
-        title: `⚠️ 发现 ${result.conflicts.length} 个冲突 UserID`,
-        error: false,
-      });
+      showToast(
+        `⚠️ 发现 ${result.conflicts.length} 个冲突 UserID：USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的`,
+        { title: TOAST_SOURCE.routing, type: 'warning' },
+      );
     }
     await loadRouting();
   } catch (e) {
     if (summary) summary.textContent = '';
-    showToast(e.message, true);
+    showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -1952,7 +2041,7 @@ $('#routing-add-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const selectedManager = $('#route-manager-select')?.value || '';
   if (!isManagerUser() && !selectedManager) {
-    showToast('暂无可选管理者，请先创建并分配管理者账号。', true);
+    showToast('暂无可选管理者，请先创建并分配管理者账号。', { title: TOAST_SOURCE.routing, type: 'error' });
     return;
   }
   try {
@@ -1966,15 +2055,16 @@ $('#routing-add-form')?.addEventListener('submit', async (event) => {
       }),
     });
     event.target.reset();
-    showToast('志愿者路由已保存。');
+    showToast('志愿者路由已保存。', { title: TOAST_SOURCE.routing, type: 'success' });
     if (result.conflict) {
-      showToast(result.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的', {
-        title: '⚠️ 检测到跨管理者冲突',
-      });
+      showToast(
+        `⚠️ 检测到跨管理者冲突：${result.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的'}`,
+        { title: TOAST_SOURCE.routing, type: 'warning' },
+      );
     }
     await loadRouting();
   } catch (e) {
-    showToast(e.message, true);
+    showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
   }
 });
 

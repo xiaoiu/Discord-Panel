@@ -410,6 +410,9 @@ a { color: inherit; }
   color: var(--ink-secondary);
   font-size: 13px;
   font-weight: 550;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .user-badge.mode-chooser-enabled { cursor: pointer; }
 .user-badge.mode-chooser-enabled:hover {
@@ -895,13 +898,13 @@ a { color: inherit; }
   align-content: start;
 }
 
-.form-grid input,
+.form-grid input:not([type="checkbox"]):not([type="radio"]),
 .form-grid select,
 .history-controls select,
 .history-controls input,
-.server-card input,
+.server-card input:not([type="checkbox"]):not([type="radio"]),
 .server-card textarea,
-.webhook-card input,
+.webhook-card input:not([type="checkbox"]):not([type="radio"]),
 .picker-row select,
 .dialog-form input,
 .login-main input {
@@ -3077,14 +3080,14 @@ a { color: inherit; }
   }
 
   /* Prevent iOS Safari input auto-zoom & ensure 42px touch targets */
-  .form-grid input,
+  .form-grid input:not([type="checkbox"]):not([type="radio"]),
   .form-grid select,
   .history-controls select,
   .history-controls input,
   .audit-controls input,
-  .server-card input,
+  .server-card input:not([type="checkbox"]):not([type="radio"]),
   .server-card textarea,
-  .webhook-card input,
+  .webhook-card input:not([type="checkbox"]):not([type="radio"]),
   .dialog-form input,
   .login-main input {
     min-height: 42px;
@@ -3652,7 +3655,7 @@ button, input, select, textarea { letter-spacing: 0; }
 .form-grid, .form-grid.compact, .server-label-grid { gap: 16px; }
 .server-label-grid { margin-bottom: 16px; }
 .form-grid label, .history-controls label, .field-label, .routing-import-grid label, .routing-filter-row .grow { gap: 8px; font-size: 13px; font-weight: 500; }
-.form-grid input, .form-grid select, .history-controls select, .history-controls input, .server-card input, .server-card textarea, .webhook-card input, .picker-row select, .dialog-form input, .login-main input, .audit-controls input, .routing-filter-row input[type="search"], .routing-import-grid select { height: 40px; padding: 0 12px; border-radius: 8px; font-size: 14px; }
+.form-grid input:not([type="checkbox"]):not([type="radio"]), .form-grid select, .history-controls select, .history-controls input, .server-card input:not([type="checkbox"]):not([type="radio"]), .server-card textarea, .webhook-card input:not([type="checkbox"]):not([type="radio"]), .picker-row select, .dialog-form input, .login-main input, .audit-controls input, .routing-filter-row input[type="search"], .routing-import-grid select { height: 40px; padding: 0 12px; border-radius: 8px; font-size: 14px; }
 .server-card textarea { height: auto; min-height: 96px; padding: 12px; }
 .field-hint { font-size: 12px; line-height: 1.6; }
 .save-row, .save-row.is-dirty { gap: 16px; margin: 16px 0 8px; padding: 16px 20px; border-radius: 12px; background: var(--panel); box-shadow: 0 4px 16px rgba(0, 0, 0, .06); }
@@ -3710,6 +3713,9 @@ button, input, select, textarea { letter-spacing: 0; }
 .toast-item, :root[data-theme="dark"] .toast-item, .toast-item.error, :root[data-theme="dark"] .toast-item.error {
   padding: 16px; color: var(--ink); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow-dialog); text-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; font-family: inherit;
 }
+.toast-item.success, :root[data-theme="dark"] .toast-item.success { border-left: 3px solid var(--green); }
+.toast-item.warning, :root[data-theme="dark"] .toast-item.warning { border-left: 3px solid var(--amber); }
+.toast-item.info, :root[data-theme="dark"] .toast-item.info { border-left: 3px solid var(--accent); }
 .toast-item.error, :root[data-theme="dark"] .toast-item.error { border-left: 3px solid var(--red); }
 .toast-item:hover { border-color: var(--line-strong); }
 .win10-toast-app-icon, .toast-item.error .win10-toast-app-icon { border-radius: 4px; background: #5865f2; }
@@ -3756,7 +3762,7 @@ button, input, select, textarea { letter-spacing: 0; }
   .top-actions { gap: 4px; }
   .top-actions .language-control select { min-width: 72px; height: 36px; padding: 0 4px; font-size: 12px; }
   .user-badge, #logout-button { min-height: 36px; height: 36px; padding: 0 8px; font-size: 12px; }
-  .view { padding: 24px 16px; }
+  .view { padding: 20px 16px 12px; }
   .welcome-row { min-height: 0; align-items: flex-start; flex-direction: column; gap: 12px; margin-bottom: 24px; padding: 0; }
   .welcome-row h2, .section-intro h2 { font-size: 24px; }
   .welcome-row .muted { font-size: 13px; }
@@ -3769,14 +3775,16 @@ button, input, select, textarea { letter-spacing: 0; }
   .metric-card:nth-child(n+3) { padding-top: 16px; margin-top: 16px; }
   .note-box { padding: 16px; }
   .history-controls, .audit-controls { padding: 20px 16px; }
-  .form-grid input, .form-grid select, .history-controls select, .history-controls input, .audit-controls input, .server-card input, .server-card textarea, .webhook-card input, .dialog-form input, .login-main input, .routing-filter-row input[type="search"], .routing-import-grid select { min-height: 44px; font-size: 16px; }
+  .form-grid input:not([type="checkbox"]):not([type="radio"]), .form-grid select, .history-controls select, .history-controls input, .audit-controls input, .server-card input:not([type="checkbox"]):not([type="radio"]), .server-card textarea, .webhook-card input:not([type="checkbox"]):not([type="radio"]), .dialog-form input, .login-main input, .routing-filter-row input[type="search"], .routing-import-grid select { min-height: 44px; font-size: 16px; }
   .button { min-height: 40px; }
   .cue-dialog { padding: 12px 20px calc(24px + env(safe-area-inset-bottom, 0px)); border-radius: 16px 16px 0 0; }
   .mobile-tabbar, :root[data-theme="dark"] .mobile-tabbar { background: var(--panel); border-color: var(--line); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none; }
   .mobile-tab-pill { width: 44px; border-radius: 8px; }
   .mobile-tab.active .mobile-tab-pill { transform: none; }
   .mobile-tab-label { font-size: 11px; }
-  .page-footer { padding: 16px; }
+  .main-area { padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .save-row, .save-row.is-dirty { bottom: calc(62px + env(safe-area-inset-bottom, 0px)); margin: 12px 0 0; padding: 12px 14px; }
+  .page-footer { margin-top: 8px; padding: 12px 16px 16px; }
 }
 /* Theme transition: merge these rules into public/style.css; do not add a new HTML resource path. */
 :root {
@@ -4241,5 +4249,43 @@ button, input, select, textarea { letter-spacing: 0; }
   .accounts-filter-bar select {
     min-height: 44px;
     font-size: 16px;
+  }
+}
+
+/* Lock switch geometry against any input/card overrides across all viewports */
+.toggle input[type="checkbox"] {
+  width: 36px;
+  min-width: 36px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 999px;
+}
+
+/* Mobile topbar save action (replaces language selector slot) & settings language selector */
+.mobile-topbar-save {
+  display: none;
+}
+.settings-language-control select {
+  min-width: 148px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+@media (max-width: 700px) {
+  .mobile-topbar-save:not([hidden]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .save-row,
+  .save-row.is-dirty {
+    display: none;
   }
 }

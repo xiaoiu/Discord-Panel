@@ -47,7 +47,7 @@ function serveStatic(method, pathname, res) {
         res.destroy();
       }
     });
-    res.writeHead(200, { 'Content-Type': asset.type, 'Cache-Control': 'no-cache' });
+    res.writeHead(200, { 'Content-Type': asset.type, 'Cache-Control': 'no-store' });
     stream.pipe(res);
     return true;
   }

@@ -57,6 +57,9 @@
 
     // Language & notifications
     '面板语言': 'Panel language',
+    '仅 BOSS / Root 账户可调节安全模式。': 'Only BOSS / Root accounts can change security mode.',
+    '保存配置': 'Save',
+    '切换当前浏览器的面板显示语言': 'Switch the panel display language in this browser',
     '面板显示语言': 'Control panel display language',
     '语言设置': 'Language settings',
     '简体中文': '简体中文',
@@ -70,6 +73,20 @@
     '系统通知': 'Notification',
     '操作未完成': 'Action could not be completed',
     '关闭通知': 'Dismiss notification',
+    '来自志愿者路由': 'From Volunteer Routing',
+    '来自面板账户': 'From Panel Accounts',
+    '来自服务器与频道': 'From Servers & Channels',
+    '来自 Make Webhook': 'From Make Webhook',
+    '来自安全模式': 'From Security Mode',
+    '来自初始化向导': 'From Initial Setup',
+    '来自账户与密码': 'From Account & Password',
+    '来自运行总览': 'From Overview',
+    '来自消息历史': 'From Message History',
+    '来自操作记录': 'From Audit Log',
+    '来自外观主题': 'From Appearance',
+    '已切换到深色模式，可通过点击左上角 Discord 图标切换': 'Switched to dark mode. Click the top-left Discord icon to toggle.',
+    '已切换到浅色模式，可通过点击左上角 Discord 图标切换': 'Switched to light mode. Click the top-left Discord icon to toggle.',
+    '两次输入的密码不一致': 'The two passwords do not match.',
 
     // Overview
     '你好，': 'Hello, ',
@@ -674,6 +691,8 @@
       if (conf) out += `, and detected ${conf} cross-manager conflicting ${Number(conf) === 1 ? 'UserID' : 'UserIDs'}`;
       return `${out}.`;
     }],
+    [/^⚠️ 发现 (\d+) 个冲突 UserID：(.+)$/, (_, c) => `⚠️ ${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found: This UserID appears on two managers’ rosters and requires confirmation of ownership.`],
+    [/^⚠️ 检测到跨管理者冲突：(.+)$/, '⚠️ Cross-manager conflict detected: This UserID appears on two managers’ rosters and requires confirmation of ownership.'],
     [/^⚠️ 发现 (\d+) 个冲突 UserID$/, (_, c) => `⚠️ ${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found`],
     [/^显示 (\d+) \/ (\d+) 个账户$/, 'Showing $1 of $2 accounts'],
     [/^(\d+) 个账户$/, (_, c) => `${c} ${Number(c) === 1 ? 'account' : 'accounts'}`],

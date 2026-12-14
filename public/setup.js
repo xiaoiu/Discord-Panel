@@ -9,21 +9,26 @@
   let dbReady = false;
   let toastTimer = null;
 
+  const SETUP_TOAST_SOURCE = '来自初始化向导';
+  const THEME_TOAST_SOURCE = '来自外观主题';
   const MAX_TOAST_STACK = 5;
   function showToast(message, options = false) {
     const stack = $('#toast');
     if (!stack) return;
     const isObj = options && typeof options === 'object';
-    const error = isObj ? Boolean(options.error) : Boolean(options);
+    const error = isObj ? (options.type === 'error' || Boolean(options.error)) : Boolean(options);
+    const type = isObj && ['success', 'warning', 'error', 'info'].includes(options.type)
+      ? options.type
+      : (error ? 'error' : 'success');
     const customTitle = isObj && options.title ? options.title : null;
     const duration = isObj && Number.isFinite(options.duration) ? options.duration : 4200;
 
     const slot = document.createElement('div');
     slot.className = 'toast-slot';
     const item = document.createElement('div');
-    item.className = `toast-item${error ? ' error' : ''}`;
+    item.className = `toast-item ${type}${type === 'error' ? '' : (error ? ' error' : '')}`;
     item.innerHTML = `<div class="win10-toast-header"><span class="win10-toast-app-icon" aria-hidden="true"><img src="/discord-symbol.svg" alt="" width="11" height="9"></span><span class="win10-toast-app-name">Discord 志愿者控制台</span><button class="win10-toast-dismiss" type="button" aria-label="关闭通知" title="关闭通知"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 2.2 9.8 9.8M9.8 2.2 2.2 9.8"></path></svg></button></div><div class="win10-toast-body"><strong class="win10-toast-title"></strong><p class="win10-toast-message"></p></div>`;
-    item.querySelector('.win10-toast-title').textContent = customTitle || (error ? '操作未完成' : '系统通知');
+    item.querySelector('.win10-toast-title').textContent = customTitle || SETUP_TOAST_SOURCE;
     item.querySelector('.win10-toast-message').textContent = message;
     slot.append(item);
     stack.append(slot);
@@ -209,7 +214,7 @@
           ? '数据库路径可用，已创建或验证数据表。'
           : '数据库检查完成。';
       }
-      showToast('数据库路径可用，已创建或验证数据表。');
+      showToast('数据库路径可用，已创建或验证数据表。', { title: SETUP_TOAST_SOURCE, type: 'success' });
       return true;
     } catch (error) {
       dbReady = false;
@@ -258,10 +263,10 @@
       if ($('#setup-admin-password')) $('#setup-admin-password').value = '';
       if ($('#setup-admin-confirm')) $('#setup-admin-confirm').value = '';
       goTo(4);
-      showToast('初始化完成');
+      showToast('初始化完成', { title: SETUP_TOAST_SOURCE, type: 'success' });
     } catch (error) {
       setError(error.message);
-      showToast(error.message, true);
+      showToast(error.message, { title: SETUP_TOAST_SOURCE, type: 'error' });
     } finally {
       if (button) button.disabled = false;
     }
@@ -290,9 +295,10 @@
       syncThemeMeta(dark, persistSession);
     };
     const notifyThemeChange = (dark) => {
-      showToast('可以通过点击左上角Discord图标进行切换', {
-        title: dark ? '已切换到深色模式' : '已切换到浅色模式',
-      });
+      showToast(
+        dark ? '已切换到深色模式，可通过点击左上角 Discord 图标切换' : '已切换到浅色模式，可通过点击左上角 Discord 图标切换',
+        { title: THEME_TOAST_SOURCE, type: 'info' },
+      );
     };
   let themeTransitionBusy = false;
 let pendingSystemTheme = null;
