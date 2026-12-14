@@ -1,0 +1,516 @@
+#!/usr/bin/env bash
+# Safe updater for the Discord-Panel-1.3.2 source-update package.
+#
+# Usage:
+#   sudo bash upgrade-1.3.2-compatible.sh --source /path/to/Discord-Panel-1.3.2-20261211.zip --dry-run
+#   sudo bash upgrade-1.3.2-compatible.sh --source /path/to/Discord-Panel-1.3.2-20261211.zip
+#   sudo bash upgrade-1.3.2-compatible.sh --source /path/to/application --update-bot
+#
+# By default, only the panel is updated. The independently deployed Bot is kept
+# intact because this source package does not contain the receipt-language fix.
+# --update-bot is an explicit opt-in and replaces the Bot with this package's
+# Bot sources (including its required lib/ helpers); review the language change
+# before using it. Existing service units, environment files, Nginx config and
+# runtime state are never rewritten. Every run creates a preupgrade-* snapshot.
+set -Eeuo pipefail
+umask 077
+
+APP_ROOT="${APP_ROOT:-/opt/discord-panel}"
+BOT_ROOT="${BOT_ROOT:-/opt/discord-bot/app}"
+STATE_DIR="${STATE_DIR:-/var/lib/discord-panel}"
+BACKUP_ROOT="${BACKUP_ROOT:-/var/backups/discord-panel}"
+PANEL_UNIT="${PANEL_UNIT:-discord-panel.service}"
+BOT_UNIT="${BOT_UNIT:-discord-bot.service}"
+PANEL_PORT_OVERRIDE="${PANEL_PORT:-}"
+BOT_ENV_FILE="${BOT_ENV_FILE:-/etc/discord-bot.env}"
+SOURCE_ARG="${SOURCE_DIR:-}"
+YES=0
+DRY_RUN=0
+UPDATE_BOT=0
+TEMP_ROOT=""
+BACKUP_DIR=""
+BACKUP_READY=0
+SERVICES_STOPPED=0
+MUTATION_STARTED=0
+NODE_BIN="${NODE_BIN:-}"
+BOT_NODE_BIN="${BOT_NODE_BIN:-}"
+PANEL_USER=""
+PANEL_GROUP=""
+BOT_USER=""
+BOT_GROUP=""
+PANEL_PORT=""
+
+usage() {
+  cat <<'EOF'
+Discord Panel 1.3.2 safe source-package updater
+
+Options:
+  --source PATH       1.3.2 ZIP file, package directory, or application/ directory
+  --update-bot        Also replace the Bot with the ZIP's Bot sources
+  --dry-run           Show intended actions without stopping or changing services
+  --yes, -y           Skip the final confirmation prompt
+  -h, --help          Show this help
+
+Environment overrides:
+  APP_ROOT, BOT_ROOT, STATE_DIR, BACKUP_ROOT, PANEL_UNIT, BOT_UNIT,
+  NODE_BIN, BOT_NODE_BIN, PANEL_PORT, BOT_ENV_FILE
+
+Default mode updates only the panel and preserves the separate Bot deployment.
+EOF
+}
+log()  { printf '==> %s\n' "$*"; }
+warn() { printf '!!  %s\n' "$*" >&2; }
+die()  { warn "$*"; exit 1; }
+run() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf 'DRY-RUN:'
+    printf ' %q' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
+}
+
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  if (( rc != 0 )) && [[ "$DRY_RUN" -eq 0 && "$SERVICES_STOPPED" -eq 1 ]]; then
+    set +e
+    if [[ "$BACKUP_READY" -eq 1 && "$MUTATION_STARTED" -eq 1 ]]; then
+      warn 'Upgrade failed after files changed; restoring the pre-upgrade panel, Bot and state snapshot.'
+      local restore_dir
+      restore_dir="$(mktemp -d /tmp/discord-panel-rollback.XXXXXX)"
+      if tar -xzf "$BACKUP_DIR/app-panel.tar.gz" -C "$restore_dir" \
+          && rsync -a --delete "$restore_dir/$(basename "$APP_ROOT")/" "$APP_ROOT/" \
+          && tar -xzf "$BACKUP_DIR/app-bot.tar.gz" -C "$restore_dir" \
+          && rsync -a --delete "$restore_dir/$(basename "$BOT_ROOT")/" "$BOT_ROOT/" \
+          && tar -xzf "$BACKUP_DIR/state.tar.gz" -C "$restore_dir" \
+          && rsync -a --delete "$restore_dir/$(basename "$STATE_DIR")/" "$STATE_DIR/"; then
+        log 'Pre-upgrade files and state restored.'
+      else
+        warn "Automatic restore was incomplete. Snapshot retained at $BACKUP_DIR; do not delete it."
+      fi
+      rm -rf -- "$restore_dir"
+    fi
+    systemctl start "$PANEL_UNIT" || true
+    systemctl start "$BOT_UNIT" || true
+  fi
+  if [[ -n "$TEMP_ROOT" && -d "$TEMP_ROOT" ]]; then
+    rm -rf -- "$TEMP_ROOT"
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --source)
+      [[ $# -ge 2 ]] || die '--source needs a path'
+      SOURCE_ARG="$2"
+      shift 2
+      ;;
+    --source=*) SOURCE_ARG="${1#*=}"; shift ;;
+    --update-bot) UPDATE_BOT=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --yes|-y) YES=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown option: $1" ;;
+  esac
+done
+
+if [[ "$EUID" -ne 0 ]]; then
+  die 'Run as root: sudo bash upgrade-1.3.2-compatible.sh --source <ZIP-or-application-dir>'
+fi
+for command_name in tar rsync curl systemctl npm node python3 realpath; do
+  command -v "$command_name" >/dev/null 2>&1 || die "Required command not found: $command_name (install it before upgrading)"
+done
+
+if [[ -z "$SOURCE_ARG" ]]; then
+  HERE="$(cd "$(dirname "$0")" && pwd)"
+  if [[ -f "$HERE/application/VERSION" ]]; then
+    SOURCE_ARG="$HERE"
+  elif [[ -f "$HERE/VERSION" && -f "$HERE/server.js" ]]; then
+    SOURCE_ARG="$HERE"
+  else
+    die 'Provide --source with the uploaded ZIP or its extracted application/ directory.'
+  fi
+fi
+
+if [[ -f "$SOURCE_ARG" ]]; then
+  case "$SOURCE_ARG" in
+    *.zip|*.ZIP) ;;
+    *) die "Source file must be a .zip archive: $SOURCE_ARG" ;;
+  esac
+  [[ -r "$SOURCE_ARG" ]] || die "Cannot read source archive: $SOURCE_ARG"
+  TEMP_ROOT="$(mktemp -d /tmp/discord-panel-1.3.2.XXXXXX)"
+  python3 - "$SOURCE_ARG" "$TEMP_ROOT" <<'PY'
+from pathlib import Path, PurePosixPath
+from zipfile import ZipFile
+import stat, sys
+archive, target = sys.argv[1:]
+with ZipFile(archive) as z:
+    candidates = [n for n in z.namelist() if n.endswith('/application/VERSION')]
+    if len(candidates) != 1:
+        raise SystemExit('Expected exactly one application/VERSION in the ZIP')
+    package_prefix = candidates[0][:-len('application/VERSION')]
+    package_prefix = package_prefix.rsplit('application/', 1)[0]
+    for info in z.infolist():
+        if not info.filename.startswith(package_prefix):
+            continue
+        rel = info.filename[len(package_prefix):]
+        if not rel or rel.startswith('__MACOSX/') or rel == '.DS_Store':
+            continue
+        p = PurePosixPath(rel)
+        if p.is_absolute() or '..' in p.parts:
+            raise SystemExit(f'Unsafe archive path: {info.filename}')
+        if rel.startswith('application/node_modules/') or '/node_modules/' in rel:
+            continue
+        mode = (info.external_attr >> 16) & 0xffff
+        if stat.S_ISLNK(mode):
+            raise SystemExit(f'Symlink in source archive is not accepted: {info.filename}')
+        out = Path(target) / p
+        if info.is_dir():
+            out.mkdir(parents=True, exist_ok=True)
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(z.read(info))
+PY
+  PACKAGE_ROOT="$TEMP_ROOT"
+  SRC_DIR="$TEMP_ROOT/application"
+elif [[ -d "$SOURCE_ARG" ]]; then
+  SOURCE_ABS="$(cd "$SOURCE_ARG" && pwd)"
+  if [[ -f "$SOURCE_ABS/application/VERSION" ]]; then
+    PACKAGE_ROOT="$SOURCE_ABS"
+    SRC_DIR="$SOURCE_ABS/application"
+  elif [[ -f "$SOURCE_ABS/VERSION" && -f "$SOURCE_ABS/server.js" ]]; then
+    SRC_DIR="$SOURCE_ABS"
+    PACKAGE_ROOT="$(dirname "$SOURCE_ABS")"
+  else
+    die "Directory is not a 1.3.2 package or application directory: $SOURCE_ARG"
+  fi
+else
+  die "Source does not exist: $SOURCE_ARG"
+fi
+
+SRC_DIR="$(cd "$SRC_DIR" && pwd)"
+[[ -f "$SRC_DIR/server.js" && -f "$SRC_DIR/package.json" && -f "$SRC_DIR/package-lock.json" ]] \
+  || die 'Source is missing server.js, package.json, or package-lock.json.'
+[[ "$(sed -n 's/^VERSION=//p' "$SRC_DIR/VERSION" | head -1)" == '1.3.2' ]] \
+  || die 'This updater only accepts VERSION=1.3.2.'
+if [[ "$UPDATE_BOT" -eq 1 ]]; then
+  for f in bot-index.js history-schema.js bot/config.js bot/history-store.js lib/paths.js lib/routing-core.js; do
+    [[ -f "$SRC_DIR/$f" ]] || die "Bot update source is incomplete; missing $f"
+  done
+fi
+
+if [[ -f "$PACKAGE_ROOT/SHA256SUMS.txt" ]]; then
+  CHECKSUM_NOTE="$(python3 - "$PACKAGE_ROOT/SHA256SUMS.txt" "$PACKAGE_ROOT" <<'PY'
+from pathlib import Path
+import hashlib, sys
+manifest, root = Path(sys.argv[1]), Path(sys.argv[2])
+checked = mismatched = missing = 0
+for line in manifest.read_text(errors='replace').splitlines():
+    parts = line.split(None, 1)
+    if len(parts) != 2:
+        continue
+    expected, rel = parts
+    rel = rel.lstrip('* ').strip()
+    if rel.startswith('./'):
+        rel = rel[2:]
+    p = root / rel
+    if not p.is_file():
+        if rel.startswith('application/'):
+            p = root / rel[len('application/'):]
+        if not p.is_file():
+            missing += 1
+            continue
+    checked += 1
+    if hashlib.sha256(p.read_bytes()).hexdigest().lower() != expected.lower():
+        mismatched += 1
+print(f'checked={checked}; mismatched={mismatched}; missing={missing}')
+PY
+)"
+  log "Embedded checksum list: $CHECKSUM_NOTE"
+  if [[ "$CHECKSUM_NOTE" != *'mismatched=0'* ]]; then
+    warn 'The embedded SHA256SUMS.txt does not fully match this source. This is not an authenticity check; review the package before continuing.'
+  fi
+else
+  warn 'No embedded SHA256SUMS.txt found; source integrity has not been independently verified.'
+fi
+
+for path_value in "$APP_ROOT" "$BOT_ROOT" "$STATE_DIR" "$BACKUP_ROOT"; do
+  [[ "$path_value" == /* && "$path_value" != '/' ]] || die "Unsafe or non-absolute target path: $path_value"
+done
+APP_ROOT="$(realpath -m "$APP_ROOT")"
+BOT_ROOT="$(realpath -m "$BOT_ROOT")"
+STATE_DIR="$(realpath -m "$STATE_DIR")"
+BACKUP_ROOT="$(realpath -m "$BACKUP_ROOT")"
+[[ -d "$APP_ROOT" ]] || die "Panel directory not found: $APP_ROOT"
+[[ -d "$BOT_ROOT" ]] || die "Bot directory not found: $BOT_ROOT"
+[[ -d "$STATE_DIR" ]] || die "State directory not found: $STATE_DIR"
+[[ -d "$STATE_DIR/private" && -d "$STATE_DIR/shared" ]] || die "Expected private/ and shared/ under $STATE_DIR"
+TARGET_PATHS=("$APP_ROOT" "$BOT_ROOT" "$STATE_DIR" "$BACKUP_ROOT")
+for ((i=0; i<${#TARGET_PATHS[@]}; i++)); do
+  for ((j=i+1; j<${#TARGET_PATHS[@]}; j++)); do
+    left="${TARGET_PATHS[$i]}"; right="${TARGET_PATHS[$j]}"
+    [[ "$left" != "$right" && "$left" != "$right/"* && "$right" != "$left/"* ]] \
+      || die "Upgrade targets must be separate, non-overlapping directories: $left / $right"
+  done
+done
+for target_path in "${TARGET_PATHS[@]}"; do
+  [[ "$SRC_DIR" != "$target_path" && "$SRC_DIR" != "$target_path/"* && "$target_path" != "$SRC_DIR/"* ]] \
+    || die "Source and target directories must not overlap: $SRC_DIR / $target_path"
+done
+
+systemctl cat "$PANEL_UNIT" >/dev/null 2>&1 || die "Panel systemd unit not found: $PANEL_UNIT"
+systemctl cat "$BOT_UNIT" >/dev/null 2>&1 || die "Bot systemd unit not found: $BOT_UNIT"
+unit_property() {
+  local property="$1" unit="$2"
+  systemctl show --property="$property" --value "$unit" 2>/dev/null || true
+}
+unit_node() {
+  local unit="$1" raw path
+  raw="$(unit_property ExecStart "$unit")"
+  path="$(printf '%s\n' "$raw" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -1)"
+  if [[ -n "$path" && -x "$path" ]]; then
+    printf '%s\n' "$path"
+  else
+    command -v node
+  fi
+}
+
+if [[ -z "$NODE_BIN" ]]; then NODE_BIN="$(unit_node "$PANEL_UNIT")"; fi
+if [[ -z "$BOT_NODE_BIN" ]]; then BOT_NODE_BIN="$(unit_node "$BOT_UNIT")"; fi
+[[ -x "$NODE_BIN" ]] || die "Panel Node.js executable not found: $NODE_BIN"
+[[ -x "$BOT_NODE_BIN" ]] || die "Bot Node.js executable not found: $BOT_NODE_BIN"
+check_node_version() {
+  local executable="$1" label="$2" version major minor
+  version="$("$executable" -v)"
+  [[ "$version" =~ ^v([0-9]+)\.([0-9]+)\. ]] || die "Cannot parse $label Node version: $version"
+  major="${BASH_REMATCH[1]}"; minor="${BASH_REMATCH[2]}"
+  if (( major < 22 || (major == 22 && minor < 5) )); then
+    die "$label Node.js is $version; 1.3.2 requires Node.js >= 22.5."
+  fi
+  log "$label Node.js: $executable ($version)"
+}
+check_node_version "$NODE_BIN" Panel
+if [[ "$UPDATE_BOT" -eq 1 && "$BOT_NODE_BIN" != "$NODE_BIN" ]]; then
+  check_node_version "$BOT_NODE_BIN" Bot
+fi
+log 'Checking JavaScript and deployment-script syntax before stopping services'
+(
+  cd "$SRC_DIR"
+  env PATH="$(dirname "$NODE_BIN"):$PATH" npm run check --if-present
+)
+
+PANEL_USER="$(unit_property User "$PANEL_UNIT")"
+PANEL_GROUP="$(unit_property Group "$PANEL_UNIT")"
+BOT_USER="$(unit_property User "$BOT_UNIT")"
+BOT_GROUP="$(unit_property Group "$BOT_UNIT")"
+[[ -n "$PANEL_USER" ]] || PANEL_USER=root
+[[ -n "$PANEL_GROUP" ]] || PANEL_GROUP="$(id -gn "$PANEL_USER" 2>/dev/null || echo root)"
+[[ -n "$BOT_USER" ]] || BOT_USER=root
+[[ -n "$BOT_GROUP" ]] || BOT_GROUP="$(id -gn "$BOT_USER" 2>/dev/null || echo root)"
+getent passwd "$PANEL_USER" >/dev/null || die "Panel service user does not exist: $PANEL_USER"
+getent group "$PANEL_GROUP" >/dev/null || die "Panel service group does not exist: $PANEL_GROUP"
+getent passwd "$BOT_USER" >/dev/null || die "Bot service user does not exist: $BOT_USER"
+getent group "$BOT_GROUP" >/dev/null || die "Bot service group does not exist: $BOT_GROUP"
+
+PANEL_ENV="$(unit_property Environment "$PANEL_UNIT")"
+if [[ -n "$PANEL_PORT_OVERRIDE" ]]; then
+  PANEL_PORT="$PANEL_PORT_OVERRIDE"
+else
+  for entry in $PANEL_ENV; do
+    entry="${entry%\"}"; entry="${entry#\"}"
+    case "$entry" in PANEL_PORT=*) PANEL_PORT="${entry#PANEL_PORT=}" ;; esac
+  done
+fi
+PANEL_HOST=""
+for entry in $PANEL_ENV; do
+  entry="${entry%\"}"; entry="${entry#\"}"
+  case "$entry" in PANEL_HOST=*) PANEL_HOST="${entry#PANEL_HOST=}" ;; esac
+done
+[[ "$PANEL_HOST" == '127.0.0.1' ]] || die "Panel unit must explicitly set PANEL_HOST=127.0.0.1 (found '${PANEL_HOST:-unset}'); refusing an exposed/default bind."
+[[ "$PANEL_PORT" =~ ^[0-9]+$ ]] && (( PANEL_PORT >= 1 && PANEL_PORT <= 65535 )) \
+  || die 'Could not determine a valid PANEL_PORT from the systemd unit; set PANEL_PORT= explicitly.'
+
+if [[ "$UPDATE_BOT" -eq 1 ]]; then
+  if [[ -f "$BOT_ENV_FILE" ]]; then
+    for key in DISCORD_TOKEN DISCORD_GUILD_ID DISCORD_TEST_CHANNEL_ID; do
+      grep -Eq "^[[:space:]]*${key}=[^[:space:]]+" "$BOT_ENV_FILE" \
+        || die "$BOT_ENV_FILE is missing a non-empty $key (value is not displayed)."
+      grep -Eiq "^[[:space:]]*${key}=(replace-me|changeme|your[_-].*|<.*>)$" "$BOT_ENV_FILE" \
+        && die "$BOT_ENV_FILE still contains a placeholder for $key (value is not displayed)."
+    done
+  else
+    die "Bot update requested but $BOT_ENV_FILE is missing."
+  fi
+fi
+
+TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
+BACKUP_DIR="$BACKUP_ROOT/preupgrade-1.3.2-$TIMESTAMP"
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  log 'DRY-RUN: no service will be stopped and no file will be changed.'
+fi
+log 'Upgrade plan'
+printf '  Source : %s\n' "$SRC_DIR"
+printf '  Panel  : %s\n' "$APP_ROOT"
+printf '  Bot    : %s\n' "$([[ "$UPDATE_BOT" -eq 1 ]] && printf 'replace from 1.3.2 source' || printf 'preserve current Bot and its local patches')"
+printf '  State  : %s (backed up; not replaced)\n' "$STATE_DIR"
+printf '  Backup : %s\n' "$BACKUP_DIR"
+printf '  Unit files, environment files and Nginx configuration: unchanged\n'
+if [[ "$UPDATE_BOT" -eq 1 ]]; then
+  warn 'Bot replacement installs the package version, which does not include the independently deployed receipt-language patch.'
+else
+  warn 'Panel-only mode preserves the Bot patch; 1.3.2 Bot-side changes such as database-backed routing are not activated.'
+fi
+if [[ "$DRY_RUN" -eq 0 && "$YES" -eq 0 ]]; then
+  echo
+  read -r -p "Type 'yes' to continue: " answer
+  [[ "$answer" == 'yes' ]] || { echo 'Aborted.'; exit 1; }
+fi
+
+backup_file() {
+  local file="$1" dest="$2"
+  if [[ -f "$file" ]]; then
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$file" "$dest"
+  fi
+}
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  run systemctl stop "$BOT_UNIT" "$PANEL_UNIT"
+  run mkdir -m 700 -p "$BACKUP_DIR"
+  run tar -czf "$BACKUP_DIR/app-panel.tar.gz" -C "$(dirname "$APP_ROOT")" "$(basename "$APP_ROOT")"
+  run tar -czf "$BACKUP_DIR/app-bot.tar.gz" -C "$(dirname "$BOT_ROOT")" "$(basename "$BOT_ROOT")"
+  run tar -czf "$BACKUP_DIR/state.tar.gz" -C "$(dirname "$STATE_DIR")" "$(basename "$STATE_DIR")"
+  run rsync -a --delete --exclude=node_modules --exclude=.git --exclude=.mimocode \
+    --exclude=deploy.sh --exclude=uninstall.sh --exclude=upgrade-snapshot.sh \
+    --exclude=rollback-snapshot.sh --exclude=root-admin-bootstrap.txt \
+    --exclude='*.migrated-*' --exclude='.env' --exclude='.env.*' \
+    "$SRC_DIR/" "$APP_ROOT/"
+  run env PATH="$(dirname "$NODE_BIN"):$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+  if [[ "$UPDATE_BOT" -eq 1 ]]; then
+    run rm -rf -- "$BOT_ROOT/bot" "$BOT_ROOT/lib"
+    run cp -a "$SRC_DIR/bot" "$BOT_ROOT/bot"
+    run mkdir -p "$BOT_ROOT/lib"
+    run cp -a "$SRC_DIR/lib/paths.js" "$SRC_DIR/lib/routing-core.js" "$BOT_ROOT/lib/"
+    run env PATH="$(dirname "$BOT_NODE_BIN"):$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+  fi
+  run systemctl start "$PANEL_UNIT"
+  run curl -fsS "http://127.0.0.1:$PANEL_PORT/api/setup/status"
+  run systemctl start "$BOT_UNIT"
+  exit 0
+fi
+
+mkdir -m 700 -p "$BACKUP_DIR"
+log 'Stopping Panel and Bot so the state snapshot is consistent'
+SERVICES_STOPPED=1
+systemctl stop "$BOT_UNIT" "$PANEL_UNIT"
+log "Backing up panel, Bot, state and relevant configuration to $BACKUP_DIR"
+tar -czf "$BACKUP_DIR/app-panel.tar.gz" -C "$(dirname "$APP_ROOT")" "$(basename "$APP_ROOT")"
+tar -czf "$BACKUP_DIR/app-bot.tar.gz" -C "$(dirname "$BOT_ROOT")" "$(basename "$BOT_ROOT")"
+tar -czf "$BACKUP_DIR/state.tar.gz" -C "$(dirname "$STATE_DIR")" "$(basename "$STATE_DIR")"
+backup_file "/etc/systemd/system/$PANEL_UNIT" "$BACKUP_DIR/etc/systemd/system/$PANEL_UNIT"
+backup_file "/etc/systemd/system/$BOT_UNIT" "$BACKUP_DIR/etc/systemd/system/$BOT_UNIT"
+backup_file "/etc/systemd/system/${BOT_UNIT%.service}.service.d/panel.conf" "$BACKUP_DIR/etc/systemd/system/${BOT_UNIT%.service}.service.d/panel.conf"
+backup_file "$BOT_ENV_FILE" "$BACKUP_DIR/etc/discord-bot.env"
+backup_file /etc/nginx/sites-available/discord-panel "$BACKUP_DIR/etc/nginx/sites-available/discord-panel"
+cat > "$BACKUP_DIR/ROLLBACK_INFO.txt" <<INFO
+Created        : $(date '+%Y-%m-%d %H:%M:%S')
+Package        : Discord Panel 1.3.2 source update
+Bot replaced   : $([[ "$UPDATE_BOT" -eq 1 ]] && echo yes || echo no)
+Rollback data  : app-panel.tar.gz, app-bot.tar.gz, state.tar.gz
+The generic rollback-snapshot.sh can restore this preupgrade-* snapshot if available.
+Service units, environment files, and Nginx configuration were not modified by this updater.
+INFO
+BACKUP_READY=1
+MUTATION_STARTED=1
+
+log 'Replacing panel source (preserving runtime state and local operational files)'
+rsync -a --delete \
+  --exclude=node_modules \
+  --exclude=.git \
+  --exclude=.mimocode \
+  --exclude=deploy.sh \
+  --exclude=uninstall.sh \
+  --exclude=upgrade-snapshot.sh \
+  --exclude=rollback-snapshot.sh \
+  --exclude=root-admin-bootstrap.txt \
+  --exclude='*.migrated-*' \
+  --exclude='.env' \
+  --exclude='.env.*' \
+  "$SRC_DIR/" "$APP_ROOT/"
+chown -R "root:$PANEL_GROUP" "$APP_ROOT"
+chmod -R g+rX,g-w,o-rwx "$APP_ROOT"
+log 'Installing the panel package dependencies'
+(
+  cd "$APP_ROOT"
+  env PATH="$(dirname "$NODE_BIN"):$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+)
+chown -R "root:$PANEL_GROUP" "$APP_ROOT/node_modules"
+chmod -R g+rX,g-w,o-rwx "$APP_ROOT/node_modules"
+
+if [[ "$UPDATE_BOT" -eq 1 ]]; then
+  log 'Replacing Bot source and its 1.3.2 runtime helpers'
+  install -m 0644 "$SRC_DIR/bot-index.js" "$BOT_ROOT/index.js"
+  install -m 0644 "$SRC_DIR/history-schema.js" "$BOT_ROOT/history-schema.js"
+  install -m 0644 "$SRC_DIR/package.json" "$BOT_ROOT/package.json"
+  install -m 0644 "$SRC_DIR/package-lock.json" "$BOT_ROOT/package-lock.json"
+  rm -rf -- "$BOT_ROOT/bot" "$BOT_ROOT/lib"
+  cp -a "$SRC_DIR/bot" "$BOT_ROOT/bot"
+  mkdir -p "$BOT_ROOT/lib"
+  cp -a "$SRC_DIR/lib/paths.js" "$SRC_DIR/lib/routing-core.js" "$BOT_ROOT/lib/"
+  chown -R "root:$BOT_GROUP" "$BOT_ROOT"
+  chmod -R g+rX,g-w,o-rwx "$BOT_ROOT"
+  (
+    cd "$BOT_ROOT"
+    env PATH="$(dirname "$BOT_NODE_BIN"):$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+  )
+  chown -R "root:$BOT_GROUP" "$BOT_ROOT/node_modules"
+  chmod -R g+rX,g-w,o-rwx "$BOT_ROOT/node_modules"
+fi
+
+log 'Starting panel and checking its local setup-status endpoint'
+systemctl start "$PANEL_UNIT"
+sleep 2
+systemctl is-active --quiet "$PANEL_UNIT" || {
+  journalctl -u "$PANEL_UNIT" -n 40 --no-pager || true
+  die 'Panel did not become active.'
+}
+HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:$PANEL_PORT/api/setup/status" || true)"
+[[ "$HTTP_CODE" == '200' ]] || {
+  warn "Panel setup-status endpoint returned HTTP ${HTTP_CODE:-no response}."
+  journalctl -u "$PANEL_UNIT" -n 40 --no-pager || true
+  die 'Panel health check failed.'
+}
+log 'Panel is active and health check returned HTTP 200'
+
+log 'Starting the Bot service'
+if systemctl start "$BOT_UNIT" && systemctl is-active --quiet "$BOT_UNIT"; then
+  log 'Bot service is active'
+elif [[ "$UPDATE_BOT" -eq 1 ]]; then
+  journalctl -u "$BOT_UNIT" -n 40 --no-pager || true
+  die 'Updated Bot did not become active; the pre-upgrade snapshot will be restored.'
+else
+  warn 'The preserved Bot is not active; check its existing service log and configuration.'
+fi
+
+SERVICES_STOPPED=0
+MUTATION_STARTED=0
+trap - EXIT
+cat <<EOF
+
+Upgrade complete
+  Source  : Discord Panel 1.3.2
+  Panel   : $APP_ROOT
+  Bot     : $([[ "$UPDATE_BOT" -eq 1 ]] && echo 'updated from package' || echo 'preserved, including local patches')
+  Note    : panel-only mode does not activate 1.3.2 Bot-side changes.
+  State   : $STATE_DIR (preserved; backed up before startup/migrations)
+  Backup  : $BACKUP_DIR
+  Health  : HTTP 200 from http://127.0.0.1:$PANEL_PORT/api/setup/status
+  Units, environment files and Nginx configuration were not rewritten.
+
+The package's embedded checksum list was not treated as a trusted signature.
+Review $BACKUP_DIR/ROLLBACK_INFO.txt before removing the snapshot.
+EOF
