@@ -193,20 +193,21 @@ a { color: inherit; }
   height: 36px;
   flex: 0 0 auto;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, #5865f2 0%, #7c5cff 100%);
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
   color: #ffffff;
-  box-shadow: 0 4px 12px rgba(88, 101, 242, 0.28);
   transition: filter 0.15s ease;
 }
-.brand-mark:hover { filter: brightness(1.08); }
-.brand-mark.small { width: 32px; height: 32px; border-radius: var(--radius-sm); }
+.brand-mark:hover { filter: brightness(.94); }
 .brand-mark .discord-mark {
   display: block;
-  width: 20px;
-  height: 20px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+  /* discord-symbol.svg has an 848px tile centered in a 1024px canvas. */
+  transform: scale(calc(1024 / 848));
 }
 
 .side-brand strong,
@@ -3583,9 +3584,6 @@ button, input, select, textarea { letter-spacing: 0; }
 .sidebar { background: var(--sidebar-bg); color: var(--ink); border-right: 1px solid var(--line); }
 .sidebar::before, .brand-mark::before { display: none; }
 .side-brand { height: 72px; min-height: 72px; padding: 0 20px; gap: 12px; border-color: var(--line); }
-.brand-mark, .brand-mark.small { width: 36px; height: 36px; border: 0; border-radius: 10px; background: #5865f2; box-shadow: none; color: white; }
-.brand-mark:hover { filter: brightness(.94); }
-.brand-mark .discord-mark { width: 20px; height: 16px; }
 .side-brand strong, .login-brand-copy strong { color: var(--ink); font-size: 15px; font-weight: 600; line-height: 1.4; }
 .side-brand span, .login-brand-copy span { margin-top: 0; color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
 .sidebar nav { padding: 20px 12px; gap: 20px; }
