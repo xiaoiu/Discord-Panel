@@ -80,7 +80,9 @@ flowchart LR
 - **操作系统**：macOS / Ubuntu 22.04+ / Debian 12+
 - **运行环境**：Node.js **22.5+**（推荐使用 Node.js 24 LTS 或更高版本，内置 `node:sqlite`）
 
-### 2. 安装依赖与本地启动
+> **发布包与源码的区别**：GitHub Release 发布包只面向服务器部署，**不包含 `start-panel.sh`**，请解压后使用包内的 `deploy.sh` 部署（见部署文档）。下方的本地启动说明仅适用于克隆本仓库得到的源码。
+
+### 2. 安装依赖与本地启动（仅克隆源码）
 
 ```bash
 # 1. 安装应用依赖（discord.js 与 exceljs）
@@ -120,7 +122,7 @@ npm install
 ```text
 .
 ├── server.js / bot-index.js                 # 面板与 Bot 入口
-├── start-panel.sh                           # 本地与局域网隔离环境一键启动脚本
+├── start-panel.sh                           # 本地与局域网隔离环境一键启动脚本（仅仓库源码，发布包不含）
 ├── deploy.sh / uninstall.sh                 # Ubuntu systemd + Nginx 部署与卸载脚本
 ├── package.json / package-lock.json         # Node 依赖与脚本
 ├── bot/                                     # Discord 消息解析、回执、冲突拦截与 Make 转发
