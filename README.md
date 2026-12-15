@@ -8,7 +8,8 @@
 [![Security](https://img.shields.io/badge/Crypto-AES--256--GCM%20%2B%20P--256%20ECDH-5865F2?style=flat-square&logo=LetsEncrypt&logoColor=white)](./docs/wiki/Security-and-Access-Control.md)
 [![Routing](https://img.shields.io/badge/Roster-.xlsx%20Encrypted%20Routing-7C3AED?style=flat-square)](./docs/wiki/Volunteer-Routing-and-Conflicts.md)
 [![I18n](https://img.shields.io/badge/UI-简体中文%20%7C%20English-0EA5E9?style=flat-square)](#界面与体验设计)
-[![Visibility](https://img.shields.io/badge/Repository-Private-1E293B?style=flat-square&logo=github)](#安全边界与脱敏说明)
+[![Visibility](https://img.shields.io/badge/Repository-Public-1E293B?style=flat-square&logo=github)](#安全边界与脱敏说明)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](./LICENSE)
 
 [**百科总览**](./docs/wiki/Home.md) · [**系统架构**](./docs/wiki/Architecture-and-Dataflow.md) · [**志愿者加密路由**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) · [**安全与权限模型**](./docs/wiki/Security-and-Access-Control.md) · [**部署与运维手册**](./docs/wiki/Deployment-and-Operations.md)
 
@@ -151,3 +152,9 @@ npm install
 ## 安全边界与脱敏说明
 
 本仓库严格通过 `.gitignore` 排除运行期状态目录（`.venv/`、`panel-state/`、`private/`、`shared/`）、SQLite 数据库文件（`*.sqlite*`）、自动生成的 ECC/AES 密钥文件（`*.key`、`*.pem`）及第三方依赖目录（`node_modules/`）。在生产公网环境部署时，请务必配合 Nginx / Caddy 启用 HTTPS（TLS）反向代理。
+
+---
+
+## 许可证
+
+本项目采用 [GNU General Public License v3.0](./LICENSE) 许可证。
