@@ -1,4 +1,5 @@
 <div align="center">
+<img src="./public/discord-symbol.svg" alt="Discord Panel 图标" width="128">
 
 # Discord Volunteer Console
 
