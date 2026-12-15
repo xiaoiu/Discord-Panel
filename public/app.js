@@ -2003,7 +2003,7 @@ let importPreviewState = null;
 function importFieldLabel(field) {
   return {
     volunteerName: '志愿者', userId: 'UserID', manager: '管理者',
-    middle: '中层', webhookTargetId: 'Make目标ID', note: '备注',
+    middle: '中层', webhookTargetId: 'Make 目标 ID', note: '备注',
   }[field] || field;
 }
 
@@ -2012,6 +2012,10 @@ function renderImportPreview(data, filePayload) {
   if (!root) return;
   root.replaceChildren();
   importPreviewState = { ...data, filePayload };
+  const status = $('#routing-import-summary');
+  if (status) status.textContent = data.needsMapping
+    ? '请先指定字段映射。'
+    : `预览已生成：自动匹配 ${data.summary.matched} 行，待确认 ${data.summary.pending} 行。确认前不会写入。`;
 
   const mappingWrap = document.createElement('div');
   mappingWrap.className = 'routing-import-mapping';
@@ -2020,7 +2024,7 @@ function renderImportPreview(data, filePayload) {
   mappingTitle.textContent = '字段映射（自动识别，可手动调整后重新预览）：';
   mappingWrap.append(mappingTitle);
   const mappingSelects = {};
-  for (const field of ['volunteerName', 'userId', 'manager', 'middle']) {
+  for (const field of ['volunteerName', 'userId', 'manager', 'middle', 'webhookTargetId']) {
     const label = document.createElement('label');
     label.textContent = importFieldLabel(field);
     const sel = document.createElement('select');
@@ -2032,6 +2036,7 @@ function renderImportPreview(data, filePayload) {
       const opt = document.createElement('option');
       opt.value = String(idx);
       opt.textContent = header || `第 ${idx + 1} 列`;
+      if (header) opt.dataset.noI18n = '';
       sel.append(opt);
     });
     sel.value = String(data.mapping?.[field] ?? -1);
@@ -2072,11 +2077,16 @@ function renderImportPreview(data, filePayload) {
   summary.className = 'field-hint';
   const d = data.diff || {};
   summary.textContent = `共 ${data.summary.total} 行：自动匹配 ${data.summary.matched}，同名待确认 ${data.summary.ambiguous}，匹配不到 ${data.summary.unmatched}，问题行 ${data.summary.invalid}。`
-    + `与现名单相比：新增 ${(d.added || []).length}，换管理者 ${(d.managerChanged || []).length}，不变 ${d.unchanged || 0}，表中消失 ${(d.removed || []).length}。`
+    + `已匹配的记录中，新增 ${(d.added || []).length}，换管理者 ${(d.managerChanged || []).length}，更换目标 ${d.targetChanged || 0}，不变 ${d.unchanged || 0}。`
     + (data.memberDirectorySize ? '' : '成员目录为空：Bot 尚未同步服务器成员，名字匹配不到人，可手动填 UserID。');
   root.append(summary);
+  const targetHint = document.createElement('p');
+  targetHint.className = 'field-hint';
+  targetHint.textContent = '同一志愿者和管理者已有专属目标时，缺少目标列或留空会保留原目标。';
+  root.append(targetHint);
 
-  const pendingRows = (data.rows || []).filter((row) => (data.pendingRowNumbers || []).includes(row.rowNumber));
+  const pendingNumbers = new Set(data.pendingRowNumbers || []);
+  const pendingRows = (data.rows || []).filter((row) => pendingNumbers.has(row.rowNumber));
   const resolutionInputs = new Map();
   for (const row of pendingRows) {
     const card = document.createElement('div');
@@ -2090,7 +2100,7 @@ function renderImportPreview(data, filePayload) {
       + (row.needsSupervisorChoice ? ` — 中层“${row.middleCell}”未对上面板账号，请指定上级` : '');
     card.append(title);
 
-    const inputs = {};
+    const inputs = { row, card };
     if (row.candidates?.length) {
       for (const candidate of row.candidates) {
         const label = document.createElement('label');
@@ -2103,7 +2113,6 @@ function renderImportPreview(data, filePayload) {
         ));
         card.append(label);
       }
-      inputs.candidateName = `import-candidate-${row.rowNumber}`;
     }
     if (!row.userId && !row.candidates?.length) {
       const label = document.createElement('label');
@@ -2128,12 +2137,21 @@ function renderImportPreview(data, filePayload) {
     inputs.managerSel = managerSel;
 
     const middleLabel = document.createElement('label');
-    middleLabel.textContent = '上级中层是谁';
+    middleLabel.textContent = '上级中层';
     const middleSel = document.createElement('select');
+    const middles = [...(data.middles || [])];
+    // Managers may confirm their existing supervisor but cannot reassign one.
+    if (isManagerUser() && row.needsSupervisorChoice && !middles.length) {
+      const own = data.managers?.find((m) => m.username === row.managerUsername);
+      if (own?.supervisorUsername) middles.push({ username: own.supervisorUsername });
+    }
     const noneOpt = document.createElement('option');
-    noneOpt.value = ''; noneOpt.textContent = '（不变更）';
+    noneOpt.value = '';
+    noneOpt.textContent = row.needsSupervisorChoice
+      ? (middles.length ? '请选择上级中层' : '没有可选的上级中层，请跳过此行')
+      : '（不变更）';
     middleSel.append(noneOpt);
-    for (const m of data.middles || []) {
+    for (const m of middles) {
       const opt = document.createElement('option');
       opt.value = m.username; opt.textContent = m.username;
       middleSel.append(opt);
@@ -2154,14 +2172,36 @@ function renderImportPreview(data, filePayload) {
     root.append(card);
   }
 
+  const selectedUserId = ({ card, manualUserId }) =>
+    card.querySelector('input[type="radio"]:checked')?.value || manualUserId?.value.trim();
   let removalsCheckbox = null;
   if ((d.removed || []).length) {
     const label = document.createElement('label');
     removalsCheckbox = document.createElement('input');
     removalsCheckbox.type = 'checkbox';
-    label.append(removalsCheckbox, document.createTextNode(
-      ` 同时移除表中已消失的 ${d.removed.length} 条现名单记录（默认不移除）`,
-    ));
+    const description = document.createTextNode('');
+    label.append(removalsCheckbox, description);
+    const updateRemovals = () => {
+      const keep = new Set();
+      for (const inputs of resolutionInputs.values()) {
+        if (inputs.skip.checked) {
+          for (const candidate of inputs.row.candidates) keep.add(candidate.userId);
+        } else {
+          keep.add(selectedUserId(inputs));
+        }
+        if (inputs.row.userId) keep.add(inputs.row.userId);
+      }
+      const count = d.removed.filter((r) => !keep.has(r.userId)).length;
+      label.hidden = count === 0;
+      removalsCheckbox.checked = false;
+      description.nodeValue = ` 同时移除名单中未匹配的 ${count} 条记录`;
+    };
+    for (const { card } of resolutionInputs.values()) {
+      card.addEventListener('input', (event) => {
+        if (event.target.matches('input')) updateRemovals();
+      });
+    }
+    updateRemovals();
     root.append(label);
   }
 
@@ -2170,14 +2210,22 @@ function renderImportPreview(data, filePayload) {
   confirmBtn.className = 'button primary full';
   confirmBtn.textContent = pendingRows.length ? '处理完待确认后确认导入' : '确认导入';
   confirmBtn.addEventListener('click', async () => {
+    if (remapBtn.disabled || Object.entries(mappingSelects).some(
+      ([field, sel]) => Number(sel.value) !== (data.mapping[field] ?? -1),
+    )) {
+      remapBtn.focus();
+      showToast('列映射已修改，请重新预览后再确认。', { title: TOAST_SOURCE.routing, type: 'error' });
+      return;
+    }
     const resolutions = {};
     for (const [rowNumber, inputs] of resolutionInputs) {
       const resolution = { skip: inputs.skip.checked };
-      if (inputs.candidateName) {
-        const chosen = document.querySelector(`input[name="${inputs.candidateName}"]:checked`);
-        if (chosen) resolution.userId = chosen.value;
+      if (!resolution.skip && inputs.row.needsSupervisorChoice && !inputs.middleSel.value) {
+        inputs.middleSel.focus();
+        showToast(`第 ${rowNumber} 行：请选择上级中层或跳过此行`, { title: TOAST_SOURCE.routing, type: 'error' });
+        return;
       }
-      if (inputs.manualUserId?.value.trim()) resolution.userId = inputs.manualUserId.value.trim();
+      resolution.userId = selectedUserId(inputs);
       resolution.managerUsername = inputs.managerSel.value;
       resolution.supervisorUsername = inputs.middleSel.value;
       resolutions[rowNumber] = resolution;
@@ -2231,9 +2279,6 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
       method: 'POST',
       body: JSON.stringify(filePayload),
     });
-    if (summary) summary.textContent = data.needsMapping
-      ? '请先指定字段映射。'
-      : `预览已生成：自动匹配 ${data.summary.matched} 行，待确认 ${data.summary.pending} 行。确认前不会写入。`;
     renderImportPreview(data, filePayload);
   } catch (e) {
     if (summary) summary.textContent = '';

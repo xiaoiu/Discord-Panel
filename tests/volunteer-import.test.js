@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { test } = require('node:test');
+const ExcelJS = require('exceljs');
 process.env.PANEL_ROUTING_KEY = crypto.randomBytes(32).toString('base64');
 const { DatabaseSync } = require('node:sqlite');
 const { applyHistorySchema } = require('../history-schema');
@@ -15,10 +17,18 @@ const {
 } = require('../lib/member-directory');
 const {
   detectFieldMapping,
+  parseWorkbookRows,
+  sanitizeMapping,
   buildImportPreview,
   applyImportPreview,
 } = require('../lib/volunteer-import');
-const { readAllRoutesDecrypted } = require('../lib/volunteer-routing');
+const {
+  buildTemplateXlsxBuffer,
+  importXlsxBuffer,
+  lookupUserRouting,
+  readAllRoutesDecrypted,
+  upsertVolunteerRoute,
+} = require('../lib/volunteer-routing');
 
 const db = new DatabaseSync(':memory:');
 applyHistorySchema(db);
@@ -125,4 +135,176 @@ assert.equal(matchMembersByName(listPresentMembers(db), '小爱新名')[0].userI
 rememberNameBinding(db, '临时名', '555555555555555555', 'boss1');
 assert.equal(recallNameBinding(db, '临时名'), '555555555555555555');
 
-console.log('volunteer-import: ok');
+db.close();
+
+const importRefs = {
+  users: [
+    ...users,
+    { username: 'middle2', role: 'middle', disabled: true },
+    { username: 'mgr2', role: 'manager', supervisorUsername: 'middle1' },
+  ],
+  validManagers: new Map([['mgr1', 'mgr1'], ['mgr2', 'mgr2']]),
+  validWebhookIds: new Set(['old', 'new', 'other']),
+  validWebhookOwners: new Map([['old', 'mgr1'], ['new', 'mgr1'], ['other', 'mgr2']]),
+};
+
+function importFixture(t) {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  applyHistorySchema(database);
+  for (const member of members) upsertGuildMember(database, { guildId: GUILD, ...member });
+  const seed = (userId, managerUsername = 'mgr1', webhookTargetId = 'old') =>
+    upsertVolunteerRoute(database, { userId, managerUsername, webhookTargetId, ...importRefs });
+  const previewRows = (columns, cells, options = {}) => buildImportPreview(database, {
+    headers: columns,
+    rows: cells.map((values, i) => ({ rowNumber: i + 2, cells: values })),
+    mapping: detectFieldMapping(columns),
+    viewer, refs: importRefs, ...options,
+  });
+  const confirm = (pending, options = {}) => applyImportPreview(database, {
+    preview: pending, viewer, refs: importRefs, ...options,
+  });
+  return { database, seed, previewRows, confirm };
+}
+
+test('target headers cannot be mistaken for a volunteer ID in a name-only sheet', () => {
+  for (const header of ['Make Target ID (Optional)', 'Make目标ID(可选)', 'Webhook Target ID']) {
+    const fields = detectFieldMapping(['姓名', header, '管理者']);
+    assert.equal(fields.userId, -1);
+    assert.equal(fields.webhookTargetId, 1);
+  }
+  assert.equal(detectFieldMapping(['ID', 'Make Target ID']).userId, 0);
+});
+
+for (const locale of ['en', 'zh-CN']) {
+  test(`generated ${locale} template updates targets in preview and direct imports`, async (t) => {
+    const { database, seed, previewRows, confirm } = importFixture(t);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await buildTemplateXlsxBuffer('mgr1', locale));
+    const sheet = workbook.worksheets[0];
+    const uid = members[0].userId;
+    sheet.getCell('A2').value = uid;
+    sheet.getCell('D2').value = 'new';
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const parsed = await parseWorkbookRows(buffer);
+    seed(uid);
+    const pending = previewRows(parsed.headers, parsed.rows.map((r) => r.cells));
+    assert.equal(pending.mapping.webhookTargetId, 3);
+    assert.equal(pending.diff.targetChanged, 1);
+    assert.equal(pending.diff.unchanged, 0);
+    confirm(pending);
+    assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'new');
+
+    seed(uid);
+    const direct = await importXlsxBuffer(database, { buffer, viewer, ...importRefs });
+    assert.equal(direct.imported, 1);
+    assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'new');
+    sheet.spliceColumns(4, 1);
+    const withoutTarget = Buffer.from(await workbook.xlsx.writeBuffer());
+    await importXlsxBuffer(database, { buffer: withoutTarget, viewer, ...importRefs });
+    assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'new');
+  });
+}
+
+test('blank or missing targets preserve the latest assignment for the same user and manager', (t) => {
+  const { database, seed, previewRows, confirm } = importFixture(t);
+  const uid = members[0].userId;
+  seed(uid);
+  const pending = previewRows(['姓名', '管理者'], [['小爱', 'mgr1']]);
+  seed(uid, 'mgr1', 'new');
+  confirm(pending);
+  assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'new');
+  seed(uid, 'mgr2', 'other');
+  confirm(previewRows(['姓名', '管理者', 'WebhookTargetID'], [['小爱', 'mgr1', '  ']]));
+  const current = lookupUserRouting(database, uid);
+  assert.equal(current.status, 'conflict');
+  assert.deepEqual(Object.fromEntries(current.routes.map(r => [r.managerUsername, r.webhookTargetId])),
+    { mgr1: 'new', mgr2: 'other' });
+});
+
+test('a missing target stays bound until explicitly replaced and is never copied across managers', (t) => {
+  const { database, seed, previewRows, confirm } = importFixture(t);
+  const uid = members[0].userId;
+  seed(uid);
+  const withoutOld = { ...importRefs, validWebhookIds: new Set(['new', 'other']) };
+  confirm(previewRows(['UserID', 'Manager'], [[uid, 'mgr1']]), { refs: withoutOld });
+  assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'old');
+  confirm(previewRows(['UserID', 'Manager'], [[uid, 'mgr2']]));
+  const current = lookupUserRouting(database, uid);
+  assert.equal(current.status, 'conflict');
+  assert.equal(current.routes.find(r => r.managerUsername === 'mgr2').webhookTargetId, '');
+});
+
+test('manual mapping honors the target owner and an invalid target rolls back the whole confirmation', (t) => {
+  const { database, previewRows, confirm } = importFixture(t);
+  const cols = ['姓名', '管理者', '接收端'];
+  const manual = sanitizeMapping({ ...detectFieldMapping(cols), webhookTargetId: 2 }, cols.length);
+  const pending = previewRows(cols, [['小爱', 'mgr1', 'new'], ['carol', 'mgr1', 'other']], { mapping: manual });
+  assert.throws(() => confirm(pending), /专属 Make 目标/);
+  assert.equal(readAllRoutesDecrypted(database).length, 0);
+  assert.equal(recallNameBinding(database, '小爱'), null);
+  confirm(previewRows(cols, [['小爱', 'mgr1', 'new']], { mapping: manual }));
+  assert.equal(lookupUserRouting(database, members[0].userId).webhookTargetId, 'new');
+});
+
+test('removals exclude confirmed candidates, manual IDs and routes added after preview', (t) => {
+  const { database, seed, previewRows, confirm } = importFixture(t);
+  const [absent, selected, late, manual] = members.map(m => m.userId);
+  seed(absent);
+  seed(selected);
+  seed(manual);
+  const pending = previewRows(['姓名', '管理者'], [['小明', 'mgr1'], ['陌生名字', 'mgr1']]);
+  assert.equal(pending.diff.removed.length, 3);
+  seed(late);
+  const applied = confirm(pending, {
+    resolutions: { 2: { userId: selected }, 3: { userId: manual } }, applyRemovals: true,
+  });
+  assert.equal(applied.removed, 1);
+  assert.equal(lookupUserRouting(database, absent).status, 'unmatched');
+  for (const uid of [selected, manual, late]) {
+    assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'old');
+  }
+});
+
+test('a skipped ambiguous name cannot remove its candidates or another branch', (t) => {
+  const { database, seed, previewRows, confirm } = importFixture(t);
+  const manager = users[2];
+  seed(members[1].userId);
+  seed(members[2].userId);
+  seed(members[3].userId, 'mgr2', 'other');
+  const pending = previewRows(['姓名'], [['小明'], ['小爱']], { viewer: manager });
+  const applied = confirm(pending, { viewer: manager, resolutions: { 2: { skip: true } }, applyRemovals: true });
+  assert.equal(applied.removed, 0);
+  assert.equal(readAllRoutesDecrypted(database).length, 4);
+});
+
+test('removals recheck the current branch even when the preview included all managers', (t) => {
+  const { database, seed, previewRows, confirm } = importFixture(t);
+  seed(members[1].userId);
+  seed(members[2].userId, 'mgr2', 'other');
+  const pending = previewRows(['姓名', '管理者'], [['小爱', 'mgr1']]);
+  assert.equal(pending.diff.removed.length, 2);
+  const applied = confirm(pending, { viewer: users[2], applyRemovals: true });
+  assert.equal(applied.removed, 1);
+  assert.equal(lookupUserRouting(database, members[2].userId).webhookTargetId, 'other');
+});
+
+test('a failed supervisor match requires an active middle or an explicit skip before any write', (t) => {
+  const { database, seed, previewRows, confirm } = importFixture(t);
+  seed(members[1].userId);
+  const cols = ['姓名', '管理者', '上级中层'];
+  const pending = previewRows(cols, [['小爱', 'mgr1', ''], ['carol', 'mgr1', '未知']]);
+  assert.deepEqual(pending.pendingRowNumbers, [3]);
+  for (const choice of [undefined, null, '', '   ', 'unknown', 'middle2']) {
+    const resolutions = choice === undefined ? {} : { 3: { supervisorUsername: choice } };
+    assert.throws(() => confirm(pending, { resolutions, applyRemovals: true }), /第 3 行：.*中层/);
+    assert.deepEqual(readAllRoutesDecrypted(database).map(r => r.userId), [members[1].userId]);
+    assert.equal(recallNameBinding(database, '小爱'), null);
+  }
+  const applied = confirm(pending, { resolutions: { 3: { supervisorUsername: 'middle1' } } });
+  assert.equal(applied.imported, 2);
+  assert.equal(applied.supervisorChanges[0].toSupervisor, 'middle1');
+  const disabled = previewRows(cols, [['小爱', 'mgr1', 'middle2']]);
+  assert.deepEqual(disabled.pendingRowNumbers, [2]);
+  assert.equal(confirm(disabled, { resolutions: { 2: { skip: true } } }).skipped, 1);
+});
