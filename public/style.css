@@ -205,7 +205,7 @@ a { color: inherit; }
 .brand-mark .discord-mark {
   display: block;
   width: 20px;
-  height: 16px;
+  height: 20px;
   object-fit: contain;
 }
 
@@ -1544,7 +1544,7 @@ a { color: inherit; }
 .win10-toast-app-icon img {
   display: block;
   width: 11px;
-  height: 9px;
+  height: 11px;
   object-fit: contain;
 }
 .win10-toast-app-name {
