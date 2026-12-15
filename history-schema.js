@@ -55,7 +55,33 @@ CREATE TABLE IF NOT EXISTS volunteer_routes (
 CREATE INDEX IF NOT EXISTS idx_volunteer_routes_user_hash
   ON volunteer_routes(user_id_hash);
 CREATE INDEX IF NOT EXISTS idx_volunteer_routes_manager_hash
-  ON volunteer_routes(manager_hash);`;
+  ON volunteer_routes(manager_hash);
+
+-- Member directory synced by the Bot (GuildMembers). Identity is the
+-- Discord UserID; nickname/username are display data only and may change.
+CREATE TABLE IF NOT EXISTS guild_members (
+  guild_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  username TEXT,
+  global_name TEXT,
+  nickname TEXT,
+  avatar_url TEXT,
+  is_bot INTEGER NOT NULL DEFAULT 0,
+  present INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (guild_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_guild_members_user ON guild_members(user_id);
+
+-- Remembered Excel name -> UserID confirmations. The name is only a blind
+-- hash and the payload is encrypted with the routing key bundle, matching
+-- the volunteer roster storage model.
+CREATE TABLE IF NOT EXISTS volunteer_name_bindings (
+  name_hash TEXT PRIMARY KEY,
+  encrypted_payload TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`;
 
 const RECEIVED_MESSAGES_DDL = `${RECEIVED_MESSAGES_PRELUDE}\n${RECEIVED_MESSAGES_TABLES_DDL}`;
 

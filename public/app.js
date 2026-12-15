@@ -1129,11 +1129,12 @@ function renderHistory(animate = false) {
     const item = document.createElement('article'); item.className = 'message-item';
     item.style.setProperty('--i', String(order++));
     const meta = document.createElement('div'); meta.className = 'message-meta';
-    const avatar = document.createElement('span'); avatar.className = 'avatar-fallback'; avatar.textContent = (message.author.globalName || message.author.username || '?').trim().slice(0, 1).toUpperCase();
+    const avatar = document.createElement('span'); avatar.className = 'avatar-fallback'; avatar.textContent = (message.displayName || message.author.username || '?').trim().slice(0, 1).toUpperCase();
     const author = document.createElement('span'); author.className = 'message-author';
-    const shownName = message.displayName || message.author.globalName || message.author.username || '未知用户';
+    const shownName = message.displayName || message.author.username || '未知用户';
     const localizedName = shownName === '未知用户' ? window.panelI18n.text(shownName) : shownName;
-    author.textContent = message.author.username && shownName !== message.author.username ? `${localizedName} (@${message.author.username})` : localizedName;
+    author.textContent = localizedName;
+    if (message.author.username) author.title = `@${message.author.username} · ${message.author.id}`;
     meta.append(avatar, author);
     if (message.author.bot) { const bot = document.createElement('span'); bot.className = 'message-bot'; bot.textContent = 'BOT'; meta.append(bot); }
     const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已处理', routing_error: '路由校验异常 · 已拦截', dedicated_target_unavailable: '专属目标未启用 · 已拦截' };
@@ -1157,7 +1158,7 @@ function renderHistory(animate = false) {
       meta.append(warn);
     }
     const time = document.createElement('time'); time.className = 'message-time'; time.dateTime = message.timestamp; time.textContent = new Date(message.timestamp).toLocaleString('zh-CN', { hour12: false }); meta.append(time);
-    const content = document.createElement('div'); content.className = `message-content${message.content ? '' : ' empty'}`; content.textContent = message.content || (message.attachments?.length ? '（无文字内容）' : '（空消息）');
+    const content = document.createElement('div'); content.className = `message-content${message.content ? '' : ' empty'}`; content.textContent = message.contentDisplay || message.content || (message.attachments?.length ? '（无文字内容）' : '（空消息）');
     const detail = document.createElement('div'); detail.className = 'message-detail';
     const receiptLabels = { sent: '已回执', failed: '回执失败', not_sent: '未回执', pending: '回执中' };
     detail.textContent = `频道 / Thread ${message.channelId} · 消息 ${message.id} · ${receiptLabels[message.receiptStatus] || '回执状态未知'} · ${message.makeTargetCount || 0} 个目标${message.routingManager ? ` · 归属 ${message.routingManager}` : ''}`;
@@ -1702,7 +1703,7 @@ function renderDedicatedTargetAlerts() {
     warn.className = 'pill danger';
     warn.textContent = '专属目标失效 · 已停发';
     const author = document.createElement('strong');
-    author.textContent = msg.volunteerName || msg.displayName || '未知志愿者';
+    author.textContent = msg.displayName || msg.volunteerName || '未知志愿者';
     const mgr = document.createElement('span');
     mgr.className = 'pill neutral';
     mgr.textContent = `负责管理者：${msg.routingManager || '未分配'}`;
@@ -1712,7 +1713,7 @@ function renderDedicatedTargetAlerts() {
     head.append(warn, author, mgr, time);
     const body = document.createElement('div');
     body.className = 'conflict-card-content';
-    body.textContent = msg.content || '（空消息）';
+    body.textContent = msg.contentDisplay || msg.content || '（空消息）';
     card.append(head, body);
     frag.append(card);
   }
@@ -1760,7 +1761,7 @@ function renderConflictMessages() {
 
     const body = document.createElement('div');
     body.className = 'conflict-card-content';
-    body.textContent = msg.content || '（空消息）';
+    body.textContent = msg.contentDisplay || msg.content || '（空消息）';
 
     const bar = document.createElement('div');
     bar.className = 'conflict-resolve-bar';
@@ -1853,7 +1854,7 @@ function renderRoutingList() {
   const filtered = all.filter((r) => {
     if (onlyConflicts && !r.conflict) return false;
     if (!keyword) return true;
-    return [r.userId, r.volunteerName, r.managerUsername, r.note].filter(Boolean).join(' ').toLowerCase().includes(keyword);
+    return [r.userId, r.volunteerName, r.displayName, r.username, r.managerUsername, r.note].filter(Boolean).join(' ').toLowerCase().includes(keyword);
   });
 
   if (tableHead) tableHead.hidden = !filtered.length;
@@ -1871,10 +1872,11 @@ function renderRoutingList() {
     const col1 = document.createElement('div');
     const uid = document.createElement('div');
     uid.className = 'routing-row-uid';
-    uid.textContent = r.userId;
+    uid.textContent = r.displayName || r.volunteerName || r.userId;
+    if (r.username) uid.title = `@${r.username}`;
     const sub = document.createElement('span');
     sub.className = 'routing-row-sub';
-    sub.textContent = `${r.volunteerName || '未填姓名'}${r.note ? ` · ${r.note}` : ''}`;
+    sub.textContent = `${r.userId}${r.note ? ` · ${r.note}` : ''}`;
     col1.append(uid, sub);
 
     const col2 = document.createElement('div');
@@ -1996,6 +1998,217 @@ $('#refresh-routing')?.addEventListener('click', loadRouting);
 $('#routing-search')?.addEventListener('input', renderRoutingList);
 $('#routing-only-conflicts')?.addEventListener('change', renderRoutingList);
 
+let importPreviewState = null;
+
+function importFieldLabel(field) {
+  return {
+    volunteerName: '志愿者', userId: 'UserID', manager: '管理者',
+    middle: '中层', webhookTargetId: 'Make目标ID', note: '备注',
+  }[field] || field;
+}
+
+function renderImportPreview(data, filePayload) {
+  const root = $('#routing-import-preview');
+  if (!root) return;
+  root.replaceChildren();
+  importPreviewState = { ...data, filePayload };
+
+  const mappingWrap = document.createElement('div');
+  mappingWrap.className = 'routing-import-mapping';
+  const mappingTitle = document.createElement('p');
+  mappingTitle.className = 'field-hint';
+  mappingTitle.textContent = '字段映射（自动识别，可手动调整后重新预览）：';
+  mappingWrap.append(mappingTitle);
+  const mappingSelects = {};
+  for (const field of ['volunteerName', 'userId', 'manager', 'middle']) {
+    const label = document.createElement('label');
+    label.textContent = importFieldLabel(field);
+    const sel = document.createElement('select');
+    sel.dataset.importField = field;
+    const none = document.createElement('option');
+    none.value = '-1'; none.textContent = '（无此列）';
+    sel.append(none);
+    (data.headers || []).forEach((header, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = header || `第 ${idx + 1} 列`;
+      sel.append(opt);
+    });
+    sel.value = String(data.mapping?.[field] ?? -1);
+    mappingSelects[field] = sel;
+    label.append(sel);
+    mappingWrap.append(label);
+  }
+  const remapBtn = document.createElement('button');
+  remapBtn.type = 'button';
+  remapBtn.className = 'button secondary';
+  remapBtn.textContent = '按此映射重新预览';
+  remapBtn.addEventListener('click', async () => {
+    const mapping = { ...(data.mapping || {}) };
+    for (const [field, sel] of Object.entries(mappingSelects)) mapping[field] = Number(sel.value);
+    remapBtn.disabled = true;
+    try {
+      const next = await api('/api/routing/import/preview', {
+        method: 'POST',
+        body: JSON.stringify({ ...filePayload, mapping }),
+      });
+      renderImportPreview(next, filePayload);
+    } catch (e) {
+      showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
+    } finally { remapBtn.disabled = false; }
+  });
+  mappingWrap.append(remapBtn);
+  root.append(mappingWrap);
+
+  if (data.needsMapping) {
+    const hint = document.createElement('p');
+    hint.className = 'field-hint';
+    hint.textContent = '没识别出志愿者或 UserID 列，请在上面指定后重新预览。';
+    root.append(hint);
+    return;
+  }
+
+  const summary = document.createElement('p');
+  summary.className = 'field-hint';
+  const d = data.diff || {};
+  summary.textContent = `共 ${data.summary.total} 行：自动匹配 ${data.summary.matched}，同名待确认 ${data.summary.ambiguous}，匹配不到 ${data.summary.unmatched}，问题行 ${data.summary.invalid}。`
+    + `与现名单相比：新增 ${(d.added || []).length}，换管理者 ${(d.managerChanged || []).length}，不变 ${d.unchanged || 0}，表中消失 ${(d.removed || []).length}。`
+    + (data.memberDirectorySize ? '' : '成员目录为空：Bot 尚未同步服务器成员，名字匹配不到人，可手动填 UserID。');
+  root.append(summary);
+
+  const pendingRows = (data.rows || []).filter((row) => (data.pendingRowNumbers || []).includes(row.rowNumber));
+  const resolutionInputs = new Map();
+  for (const row of pendingRows) {
+    const card = document.createElement('div');
+    card.className = 'conflict-card';
+    const title = document.createElement('p');
+    title.textContent = `第 ${row.rowNumber} 行：${row.volunteerName || '（无姓名）'}`
+      + (row.status === 'ambiguous' ? ' — 服务器里有多个同名成员，请选是哪个人' : '')
+      + (row.status === 'unmatched' ? ' — 服务器成员里匹配不到，请填 UserID 或跳过' : '')
+      + (row.status === 'invalid' ? ' — 缺少姓名与 UserID' : '')
+      + (row.needsManagerChoice ? ` — 管理者“${row.managerCell || '（空）'}”未对上面板账号，请指定` : '')
+      + (row.needsSupervisorChoice ? ` — 中层“${row.middleCell}”未对上面板账号，请指定上级` : '');
+    card.append(title);
+
+    const inputs = {};
+    if (row.candidates?.length) {
+      for (const candidate of row.candidates) {
+        const label = document.createElement('label');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = `import-candidate-${row.rowNumber}`;
+        radio.value = candidate.userId;
+        label.append(radio, document.createTextNode(
+          ` ${candidate.displayName} (@${candidate.username || ''} · ${candidate.userId})`,
+        ));
+        card.append(label);
+      }
+      inputs.candidateName = `import-candidate-${row.rowNumber}`;
+    }
+    if (!row.userId && !row.candidates?.length) {
+      const label = document.createElement('label');
+      label.textContent = '手动填写 UserID';
+      const input = document.createElement('input');
+      input.type = 'text'; input.inputMode = 'numeric'; input.placeholder = '17–20 位数字';
+      label.append(input);
+      card.append(label);
+      inputs.manualUserId = input;
+    }
+    const managerLabel = document.createElement('label');
+    managerLabel.textContent = '管理者是谁';
+    const managerSel = document.createElement('select');
+    for (const m of data.managers || []) {
+      const opt = document.createElement('option');
+      opt.value = m.username; opt.textContent = m.username;
+      managerSel.append(opt);
+    }
+    if (row.managerUsername) managerSel.value = row.managerUsername;
+    managerLabel.append(managerSel);
+    card.append(managerLabel);
+    inputs.managerSel = managerSel;
+
+    const middleLabel = document.createElement('label');
+    middleLabel.textContent = '上级中层是谁';
+    const middleSel = document.createElement('select');
+    const noneOpt = document.createElement('option');
+    noneOpt.value = ''; noneOpt.textContent = '（不变更）';
+    middleSel.append(noneOpt);
+    for (const m of data.middles || []) {
+      const opt = document.createElement('option');
+      opt.value = m.username; opt.textContent = m.username;
+      middleSel.append(opt);
+    }
+    if (row.supervisorUsername) middleSel.value = row.supervisorUsername;
+    middleLabel.append(middleSel);
+    card.append(middleLabel);
+    inputs.middleSel = middleSel;
+
+    const skipLabel = document.createElement('label');
+    const skip = document.createElement('input');
+    skip.type = 'checkbox';
+    skipLabel.append(skip, document.createTextNode(' 跳过这一行'));
+    card.append(skipLabel);
+    inputs.skip = skip;
+
+    resolutionInputs.set(row.rowNumber, inputs);
+    root.append(card);
+  }
+
+  let removalsCheckbox = null;
+  if ((d.removed || []).length) {
+    const label = document.createElement('label');
+    removalsCheckbox = document.createElement('input');
+    removalsCheckbox.type = 'checkbox';
+    label.append(removalsCheckbox, document.createTextNode(
+      ` 同时移除表中已消失的 ${d.removed.length} 条现名单记录（默认不移除）`,
+    ));
+    root.append(label);
+  }
+
+  const confirmBtn = document.createElement('button');
+  confirmBtn.type = 'button';
+  confirmBtn.className = 'button primary full';
+  confirmBtn.textContent = pendingRows.length ? '处理完待确认后确认导入' : '确认导入';
+  confirmBtn.addEventListener('click', async () => {
+    const resolutions = {};
+    for (const [rowNumber, inputs] of resolutionInputs) {
+      const resolution = { skip: inputs.skip.checked };
+      if (inputs.candidateName) {
+        const chosen = document.querySelector(`input[name="${inputs.candidateName}"]:checked`);
+        if (chosen) resolution.userId = chosen.value;
+      }
+      if (inputs.manualUserId?.value.trim()) resolution.userId = inputs.manualUserId.value.trim();
+      resolution.managerUsername = inputs.managerSel.value;
+      resolution.supervisorUsername = inputs.middleSel.value;
+      resolutions[rowNumber] = resolution;
+    }
+    confirmBtn.disabled = true;
+    try {
+      const result = await api('/api/routing/import/confirm', {
+        method: 'POST',
+        body: JSON.stringify({
+          previewToken: data.previewToken,
+          resolutions,
+          applyRemovals: Boolean(removalsCheckbox?.checked),
+        }),
+      });
+      const msg = `导入完成：写入 ${result.imported} 条，跳过 ${result.skipped} 条`
+        + (result.removed ? `，移除 ${result.removed} 条` : '')
+        + (result.supervisorChanges?.length ? `，更新 ${result.supervisorChanges.length} 位管理者的上级` : '') + '。';
+      showToast(msg, { title: TOAST_SOURCE.routing, type: 'success' });
+      const summaryEl = $('#routing-import-summary');
+      if (summaryEl) summaryEl.textContent = msg;
+      root.replaceChildren();
+      importPreviewState = null;
+      await loadRouting();
+    } catch (e) {
+      showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
+      confirmBtn.disabled = false;
+    }
+  });
+  root.append(confirmBtn);
+}
+
 $('#routing-import-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const fileInput = $('#routing-xlsx-file');
@@ -2006,29 +2219,22 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
   const btn = $('#routing-import-submit');
   const summary = $('#routing-import-summary');
   if (btn) btn.disabled = true;
-  if (summary) summary.textContent = '正在解析并导入数据库…';
+  if (summary) summary.textContent = '正在解析并匹配服务器成员…';
   try {
     const buf = await file.arrayBuffer();
-    const base64 = arrayBufferToBase64(buf);
-    const result = await api('/api/routing/import', {
+    const filePayload = {
+      filename: file.name,
+      base64: arrayBufferToBase64(buf),
+      defaultManager: $('#routing-default-manager')?.value || '',
+    };
+    const data = await api('/api/routing/import/preview', {
       method: 'POST',
-      body: JSON.stringify({
-        filename: file.name,
-        base64,
-        defaultManager: $('#routing-default-manager')?.value || '',
-      }),
+      body: JSON.stringify(filePayload),
     });
-    fileInput.value = '';
-    const msg = `成功导入 ${result.imported} 条${result.skipped ? `，跳过 ${result.skipped} 条` : ''}${result.conflicts?.length ? `，检测到 ${result.conflicts.length} 个跨管理者冲突 UserID` : ''}。`;
-    if (summary) summary.textContent = msg;
-    showToast(msg, { title: TOAST_SOURCE.routing, type: 'success' });
-    if (result.conflicts?.length) {
-      showToast(
-        `⚠️ 发现 ${result.conflicts.length} 个冲突 UserID：USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的`,
-        { title: TOAST_SOURCE.routing, type: 'warning' },
-      );
-    }
-    await loadRouting();
+    if (summary) summary.textContent = data.needsMapping
+      ? '请先指定字段映射。'
+      : `预览已生成：自动匹配 ${data.summary.matched} 行，待确认 ${data.summary.pending} 行。确认前不会写入。`;
+    renderImportPreview(data, filePayload);
   } catch (e) {
     if (summary) summary.textContent = '';
     showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });

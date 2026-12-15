@@ -35,18 +35,16 @@ function resolveName(member, fallbackAuthorId) {
   const serverNickname = member.nickname ?? null;
   const username = member.user.username ?? null;
   const globalName = member.user.globalName ?? null;
-  const displayName = serverNickname || globalName || username || fallbackAuthorId;
+  const displayName = serverNickname || username || fallbackAuthorId;
   const rawDisplayName = String(displayName ?? '');
   const volunteerName = rawDisplayName
     .replace(/\s*[-‐‑‒–—]\s*Translator\s*$/iu, '')
     .trim() || rawDisplayName.trim();
   const nameSource = serverNickname
     ? 'server_nickname'
-    : globalName
-      ? 'global_display_name'
-      : username
-        ? 'username'
-        : 'user_id';
+    : username
+      ? 'username'
+      : 'user_id';
   return { serverNickname, username, globalName, displayName, volunteerName, nameSource };
 }
 

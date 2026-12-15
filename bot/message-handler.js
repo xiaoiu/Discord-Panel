@@ -79,12 +79,8 @@ async function resolveGuildMember(message) {
 function buildInitialRecord({ message, botMentioned, contentForMake, liveConfig }) {
   const authorBot = Boolean(message.author?.bot);
   const authorId = message.author.id;
-  const firstName = message.author.globalName || message.author.username || authorId;
-  const firstNameSource = message.author.globalName
-    ? 'global_display_name'
-    : message.author.username
-      ? 'username'
-      : 'user_id';
+  const firstName = message.author.username || authorId;
+  const firstNameSource = message.author.username ? 'username' : 'user_id';
   return {
     messageId: message.id,
     guildId: message.guildId,
@@ -139,7 +135,7 @@ function createConcurrencyLimiter(max) {
   });
 }
 
-function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, lookupRouting = null }) {
+function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, lookupRouting = null, onMemberSeen = null }) {
   const limitConcurrency = createConcurrencyLimiter(MAX_CONCURRENT_HANDLERS);
 
   async function processMessage(message) {
@@ -197,6 +193,9 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       return;
     }
 
+    if (typeof onMemberSeen === 'function') {
+      try { onMemberSeen(member); } catch { /* display sync must not block handling */ }
+    }
     const names = resolveName(member, message.author.id);
     historyRecord.serverNickname = names.serverNickname;
     historyRecord.displayName = names.displayName;

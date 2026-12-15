@@ -9,6 +9,7 @@ const {
   managerScopeKeys,
   canAccessChannel,
 } = require('../lib/access-policy');
+const { memberMapByUserId, displayNameOf, resolveMentionsForDisplay } = require('../lib/member-directory');
 
 function encodeHistoryCursor(row) {
   return Buffer.from(JSON.stringify([row.created_at, row.message_id])).toString('base64url');
@@ -126,9 +127,16 @@ async function routeHistory(method, pathname, req, res, url) {
         .all(guildId, channelId, ...scope.params);
 
     const redactRouting = false;
+    const mentionIds = new Set();
+    for (const m of rows) {
+      mentionIds.add(m.user_id);
+      for (const match of String(m.content || '').matchAll(/<@!?(\d{17,20})>/g)) mentionIds.add(match[1]);
+    }
+    const memberMap = memberMapByUserId(historyDb, [...mentionIds]);
     const safeMessages = rows.map((m) => ({
       id: m.message_id,
       content: m.content || '',
+      contentDisplay: resolveMentionsForDisplay(m.content || '', memberMap),
       timestamp: m.created_at,
       author: {
         username: m.username || '未知用户',
@@ -136,7 +144,7 @@ async function routeHistory(method, pathname, req, res, url) {
         bot: Boolean(m.author_bot),
         id: m.user_id,
       },
-      displayName: m.display_name || m.global_name || m.username || '未知用户',
+      displayName: displayNameOf(memberMap.get(m.user_id), m.server_nickname || m.username || '未知用户'),
       serverNickname: m.server_nickname || null,
       volunteerName: redactRouting ? null : (m.volunteer_name || null),
       channelId: m.channel_id,

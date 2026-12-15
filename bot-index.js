@@ -13,6 +13,7 @@ const {
 } = require('./bot/config');
 const { createHistoryStore } = require('./bot/history-store');
 const { createMessageHandler } = require('./bot/message-handler');
+const { createMemberSync } = require('./bot/member-sync');
 
 const token = process.env.DISCORD_TOKEN?.trim();
 const fallbackGuildId = process.env.DISCORD_GUILD_ID?.trim();
@@ -43,11 +44,20 @@ const client = new Client({
 const { db: historyDb, persistHistory, lookupRouting } = createHistoryStore(historyDbPath);
 let liveConfig = loadConfig();
 
+const memberSync = createMemberSync({
+  db: historyDb,
+  getGuildIds: () => {
+    const ids = liveConfig.servers.map((server) => server.guildId);
+    return ids.length ? ids : [fallbackGuildId];
+  },
+});
+
 const handleMessage = createMessageHandler({
   getLiveConfig: () => liveConfig,
   persistHistory,
   getBotUserId: () => client.user.id,
   lookupRouting,
+  onMemberSeen: (member) => memberSync.onMemberUpsert(member),
 });
 
 const reloadConfig = createConfigReloader(
@@ -68,13 +78,25 @@ const reloadConfig = createConfigReloader(
 
 fs.watchFile(panelConfigPath, { interval: 1500, persistent: false }, reloadConfig);
 
+const MEMBER_SYNC_INTERVAL_MS = 15 * 60 * 1000;
+let memberSyncTimer = null;
+
 client.once(Events.ClientReady, (readyClient) => {
+  memberSync.syncAll(readyClient).catch(() => {});
+  memberSyncTimer = setInterval(() => {
+    memberSync.syncAll(readyClient).catch(() => {});
+  }, MEMBER_SYNC_INTERVAL_MS);
+  memberSyncTimer.unref?.();
   console.info('[startup] Discord Gateway connected', {
     bot: readyClient.user.tag,
     guildCount: liveConfig.servers.length,
     dryRun: liveConfig.dryRun,
   });
 });
+
+client.on(Events.GuildMemberAdd, (member) => memberSync.onMemberUpsert(member));
+client.on(Events.GuildMemberUpdate, (_oldMember, newMember) => memberSync.onMemberUpsert(newMember));
+client.on(Events.GuildMemberRemove, (member) => memberSync.onMemberRemove(member));
 
 client.on(Events.MessageCreate, (message) => {
   handleMessage(message).catch((error) => {
@@ -95,6 +117,7 @@ client.on(Events.Error, (error) => {
 function shutdown(signal) {
   console.info(`[shutdown] Received ${signal}; closing Discord Gateway`);
   fs.unwatchFile(panelConfigPath, reloadConfig);
+  if (memberSyncTimer) clearInterval(memberSyncTimer);
   historyDb.close();
   client.destroy();
   process.exit(0);

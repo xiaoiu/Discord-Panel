@@ -17,6 +17,19 @@ const {
   buildTemplateXlsxBuffer,
   resolveConflictForRouting,
 } = require('../lib/volunteer-routing');
+const crypto = require('node:crypto');
+const {
+  detectFieldMapping,
+  sanitizeMapping,
+  parseWorkbookRows,
+  buildImportPreview,
+  applyImportPreview,
+} = require('../lib/volunteer-import');
+const {
+  memberMapByUserId,
+  displayNameOf,
+  resolveMentionsForDisplay,
+} = require('../lib/member-directory');
 const {
   normalizeRole,
   isBossRole,
@@ -30,7 +43,7 @@ const {
   usernameKey,
 } = require('../lib/access-policy');
 
-function formatConflictMessageRow(row) {
+function formatConflictMessageRow(row, memberMap = null) {
   let managers = [];
   try {
     managers = JSON.parse(row.conflict_managers_json || '[]');
@@ -43,9 +56,10 @@ function formatConflictMessageRow(row) {
     channelId: row.channel_id,
     timestamp: row.created_at,
     userId: row.user_id,
-    displayName: row.display_name || row.global_name || row.username || row.user_id,
+    displayName: row.server_nickname || row.username || row.user_id,
     username: row.username || '',
     content: row.content || '',
+    contentDisplay: resolveMentionsForDisplay(row.content || '', memberMap),
     makeStatus: row.make_status,
     conflictFlag: Boolean(row.conflict_flag),
     conflictStatus: row.conflict_status || 'none',
@@ -65,7 +79,7 @@ function listConflictMessagesForViewer(db, viewer, users) {
                 WHERE conflict_flag = 1 OR conflict_status = 'pending'
                 ORDER BY created_at DESC LIMIT 100`)
       .all();
-    return rows.map(formatConflictMessageRow);
+    return rows.map((row) => formatConflictMessageRow(row, memberMapByUserId(db)));
   }
   const scope = [...(managerScopeKeys(viewer, users) || [])];
   if (scope.length === 0) return [];
@@ -83,7 +97,7 @@ function listConflictMessagesForViewer(db, viewer, users) {
                 )
               ORDER BY created_at DESC LIMIT 100`)
     .all(...scope);
-  return rows.map(formatConflictMessageRow);
+  return rows.map((row) => formatConflictMessageRow(row, memberMapByUserId(db)));
 }
 
 async function loadRoutingReferenceSets(session) {
@@ -117,8 +131,14 @@ async function loadRoutingReferenceSets(session) {
   const validWebhookOwners = new Map(
     webhookTargets.filter((w) => w.ownerUsername).map((w) => [w.id, w.ownerUsername]),
   );
+  const visibleMiddles = users
+    .filter((u) => normalizeRole(u.role) === 'middle' && !u.hidden && !u.disabled)
+    .filter((u) => isBossRole(session.role)
+      || (isMiddleRole(session.role) && usernameKey(u.username) === usernameKey(session.username)))
+    .map((u) => ({ username: u.username, role: 'middle' }));
   return {
     users,
+    visibleMiddles,
     validManagers,
     allManagers,
     visibleManagers,
@@ -141,11 +161,40 @@ function listDedicatedTargetAlertsForViewer(db, viewer, users) {
       guildId: row.guild_id,
       channelId: row.channel_id,
       timestamp: row.created_at,
-      displayName: row.display_name || row.global_name || row.username || row.user_id,
+      displayName: row.server_nickname || row.username || row.user_id,
       volunteerName: row.volunteer_name || null,
       routingManager: row.routing_manager || null,
       content: row.content || '',
+      contentDisplay: resolveMentionsForDisplay(row.content || '', memberMapByUserId(db)),
     }));
+}
+
+
+// Import previews live in memory only (never written to disk) and expire
+// quickly; they contain roster names awaiting user confirmation.
+const importPreviews = new Map();
+const IMPORT_PREVIEW_TTL_MS = 30 * 60 * 1000;
+function pruneImportPreviews() {
+  const now = Date.now();
+  for (const [token, entry] of importPreviews) {
+    if (entry.expiresAt <= now) importPreviews.delete(token);
+  }
+}
+
+async function readXlsxUpload(req) {
+  const body = await readBody(req, 12 * 1024 * 1024);
+  const filename = String(body.filename || '').trim().slice(0, 200);
+  const base64 = String(body.base64 || '').trim();
+  if (!base64) throw new HttpError(400, '请选择要上传的 .xlsx 文件');
+  if (filename && !filename.toLowerCase().endsWith('.xlsx')) {
+    throw new HttpError(400, '仅支持 .xlsx 格式的 Excel 表格文件');
+  }
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(base64)) throw new HttpError(400, '文件内容解码失败');
+  const buffer = Buffer.from(base64, 'base64');
+  if (!buffer.length || buffer.length > 8 * 1024 * 1024) {
+    throw new HttpError(400, 'Excel 文件为空或超过 8 MB 限制');
+  }
+  return { body, filename, buffer };
 }
 
 async function routeRouting(method, pathname, req, res) {
@@ -175,7 +224,15 @@ async function routeRouting(method, pathname, req, res) {
 
   if (method === 'GET' && pathname === '/api/routing') {
     const refs = await loadRoutingReferenceSets(session);
-    const routes = listRoutesForViewer(db, session, refs.users);
+    const rawRoutes = listRoutesForViewer(db, session, refs.users);
+    const memberMap = memberMapByUserId(db, rawRoutes.map((r) => r.userId));
+    const routes = rawRoutes.map((r) => ({
+      ...r,
+      displayName: displayNameOf(memberMap.get(r.userId), r.volunteerName || r.userId),
+      nickname: memberMap.get(r.userId)?.nickname || null,
+      username: memberMap.get(r.userId)?.username || null,
+      avatarUrl: memberMap.get(r.userId)?.avatarUrl || null,
+    }));
     const conflictMessages = listConflictMessagesForViewer(db, session, refs.users);
     const dedicatedTargetAlerts = listDedicatedTargetAlertsForViewer(db, session, refs.users);
     const { visibleManagers, webhookTargets } = refs;
@@ -204,8 +261,104 @@ async function routeRouting(method, pathname, req, res) {
       conflictMessages,
       dedicatedTargetAlerts,
       managers: visibleManagers,
+      middles: refs.visibleMiddles,
       webhookTargets,
     });
+  }
+
+
+  if (method === 'POST' && pathname === '/api/routing/import/preview') {
+    checkCsrf(req, session);
+    const { body, filename, buffer } = await readXlsxUpload(req);
+    const refs = await loadRoutingReferenceSets(session);
+    let parsed;
+    try {
+      parsed = await parseWorkbookRows(buffer);
+    } catch (err) {
+      throw new HttpError(err?.status || 400, err?.expose ? err.message : 'Excel 解析失败，请确认是有效的 .xlsx 文件');
+    }
+    const mapping = body.mapping && typeof body.mapping === 'object'
+      ? sanitizeMapping(body.mapping, parsed.headers.length)
+      : detectFieldMapping(parsed.headers);
+    if (mapping.volunteerName < 0 && mapping.userId < 0) {
+      return json(res, 200, {
+        ok: true,
+        needsMapping: true,
+        headers: parsed.headers,
+        mapping,
+        managers: refs.visibleManagers,
+        middles: refs.visibleMiddles,
+      });
+    }
+    const preview = buildImportPreview(db, {
+      headers: parsed.headers,
+      rows: parsed.rows,
+      mapping,
+      viewer: session,
+      refs,
+      defaultManager: String(body.defaultManager || '').trim(),
+    });
+    pruneImportPreviews();
+    const token = crypto.randomUUID();
+    importPreviews.set(token, {
+      viewerUsername: session.username,
+      filename,
+      preview,
+      expiresAt: Date.now() + IMPORT_PREVIEW_TTL_MS,
+    });
+    return json(res, 200, {
+      ok: true,
+      previewToken: token,
+      headers: preview.headers,
+      mapping: preview.mapping,
+      memberDirectorySize: preview.memberDirectorySize,
+      summary: preview.summary,
+      rows: preview.rows,
+      pendingRowNumbers: preview.pendingRowNumbers,
+      diff: preview.diff,
+      managers: refs.visibleManagers,
+      middles: refs.visibleMiddles,
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/routing/import/confirm') {
+    checkCsrf(req, session);
+    const body = await readBody(req, 1024 * 1024);
+    pruneImportPreviews();
+    const entry = importPreviews.get(String(body.previewToken || ''));
+    if (!entry || entry.viewerUsername !== session.username) {
+      throw new HttpError(400, '导入预览已过期，请重新上传 Excel 生成预览');
+    }
+    const refs = await loadRoutingReferenceSets(session);
+    let result;
+    try {
+      result = applyImportPreview(db, {
+        preview: entry.preview,
+        resolutions: body.resolutions && typeof body.resolutions === 'object' ? body.resolutions : {},
+        viewer: session,
+        refs,
+        applyRemovals: body.applyRemovals === true,
+      });
+    } catch (err) {
+      throw new HttpError(err?.status || 400, err?.expose ? err.message : '导入确认失败');
+    }
+    for (const change of result.supervisorChanges) {
+      accounts.updateUser(change.managerUsername, { supervisorUsername: change.toSupervisor });
+    }
+    importPreviews.delete(String(body.previewToken || ''));
+    accounts.audit({
+      actor: session.username,
+      action: 'routing.import',
+      target: entry.filename || 'xlsx',
+      ip,
+      detail: {
+        imported: result.imported,
+        skipped: result.skipped,
+        removed: result.removed,
+        supervisorChanges: result.supervisorChanges.length,
+      },
+    });
+    return json(res, 200, { ok: true, ...result });
   }
 
   if (method === 'POST' && pathname === '/api/routing/import') {

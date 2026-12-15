@@ -101,15 +101,16 @@
           <form id="routing-import-form" class="routing-stack-form">
             <label>Excel 文件（.xlsx）
               <input id="routing-xlsx-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-              <span class="field-hint">支持列：UserID、志愿者姓名、负责管理者、Make目标ID、备注</span>
+              <span class="field-hint">按表里的名字到服务器成员中匹配 UserID；同名或匹配不到的会单独列出待确认。列名可自动识别，也可在预览里手动指定哪列是志愿者/管理者/中层</span>
             </label>
             <label id="routing-default-manager-wrap">默认负责管理者
               <select id="routing-default-manager"></select>
               <span class="field-hint">表格未填写负责管理者时使用</span>
             </label>
-            <button id="routing-import-submit" class="button primary full" type="submit">导入并保存</button>
+            <button id="routing-import-submit" class="button primary full" type="submit">生成导入预览</button>
           </form>
           <div id="routing-import-summary" class="field-hint routing-import-summary" role="status" aria-live="polite"></div>
+          <div id="routing-import-preview"></div>
         </div>
 
         <div class="routing-intake-pane" data-intake-pane="single" hidden>
