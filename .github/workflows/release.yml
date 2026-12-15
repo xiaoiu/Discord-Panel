@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   package-and-release:
-    name: Build Clean Source & README Release
+    name: Build Clean Source, LICENSE & README Release
     runs-on: ubuntu-latest
 
     steps:
@@ -87,7 +87,7 @@ jobs:
             echo "package_basename=${PACKAGE_BASENAME}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Stage clean source code and README.md only
+      - name: Stage source code, LICENSE and README.md
         shell: bash
         env:
           PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
@@ -99,9 +99,10 @@ jobs:
           rm -rf dist
           mkdir -p "$STAGE_ROOT" "$RELEASE_DIR"
 
-          # 严格白名单：仅包含应用源码、运行/部署脚本、依赖清单与根目录 README.md
+          # 严格白名单：包含应用源码、运行/部署脚本、依赖清单、根目录 README.md 和 LICENSE
           ALLOWLIST_FILES=(
             "README.md"
+            "LICENSE"
             "VERSION"
             "package.json"
             "package-lock.json"
@@ -157,11 +158,16 @@ jobs:
           set -euo pipefail
           STAGE_ROOT="dist/stage/${PACKAGE_BASENAME}"
 
-          # 必须存在根目录 README.md 和核心入口文件
+          # 必须存在根目录 README.md、LICENSE 和核心入口文件
           test -f "${STAGE_ROOT}/README.md"
           test -f "${STAGE_ROOT}/server.js"
           test -f "${STAGE_ROOT}/bot-index.js"
           test -f "${STAGE_ROOT}/package.json"
+          test -s "${STAGE_ROOT}/LICENSE"
+          if ! cmp -s LICENSE "${STAGE_ROOT}/LICENSE"; then
+            echo "Error: packaged LICENSE differs from repository LICENSE" >&2
+            exit 1
+          fi
 
           # 严禁出现排除项
           FORBIDDEN_PATHS=(
@@ -208,6 +214,25 @@ jobs:
             sha256sum "${PACKAGE_BASENAME}.tar.gz" "${PACKAGE_BASENAME}.zip" > SHA256SUMS.txt
             cat SHA256SUMS.txt
           )
+
+      - name: Verify LICENSE is present in release archives
+        shell: bash
+        env:
+          PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
+        run: |
+          set -euo pipefail
+          LICENSE_PATH="${PACKAGE_BASENAME}/LICENSE"
+          TAR_ARCHIVE="dist/release/${PACKAGE_BASENAME}.tar.gz"
+          ZIP_ARCHIVE="dist/release/${PACKAGE_BASENAME}.zip"
+
+          if ! tar -tzf "$TAR_ARCHIVE" | grep -Fx "$LICENSE_PATH" > /dev/null; then
+            echo "Error: LICENSE not found in $TAR_ARCHIVE" >&2
+            exit 1
+          fi
+          if ! unzip -Z1 "$ZIP_ARCHIVE" | grep -Fx "$LICENSE_PATH" > /dev/null; then
+            echo "Error: LICENSE not found in $ZIP_ARCHIVE" >&2
+            exit 1
+          fi
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
