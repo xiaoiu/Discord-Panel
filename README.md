@@ -8,7 +8,6 @@
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B%20%7C%20node%3Asqlite-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#快速开始)
 [![Security](https://img.shields.io/badge/Crypto-AES--256--GCM%20%2B%20P--256%20ECDH-5865F2?style=flat-square&logo=LetsEncrypt&logoColor=white)](./docs/wiki/Security-and-Access-Control.md)
 [![Routing](https://img.shields.io/badge/Roster-.xlsx%20Encrypted%20Routing-7C3AED?style=flat-square)](./docs/wiki/Volunteer-Routing-and-Conflicts.md)
-[![I18n](https://img.shields.io/badge/UI-简体中文%20%7C%20English-0EA5E9?style=flat-square)](#界面与体验设计)
 [![Visibility](https://img.shields.io/badge/Repository-Public-1E293B?style=flat-square&logo=github)](#安全边界与脱敏说明)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](./LICENSE)
 
