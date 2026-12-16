@@ -33,7 +33,7 @@
         <h1 id="login-title">面板登录</h1>
         <p class="muted">请使用 BOSS、中层或管理者账户登录控制台。</p>
         <form id="login-form" autocomplete="on">
-          <label>账号<input id="login-username" name="username" type="text" autocomplete="username" required maxlength="64"></label>
+          <label>账号<input id="login-username" name="username" type="text" inputmode="latin" pattern="[A-Za-z0-9]+" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" required maxlength="64"></label>
           <label>密码<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
           <button class="button primary full" type="submit">登录</button>
         </form>
@@ -78,8 +78,6 @@
           <button class="brand-mark mobile-brand-mark theme-logo-button" type="button" data-theme-toggle aria-label="切换到深色模式" title="点击 Discord 图标切换到深色模式">
             <img class="discord-mark" src="/discord-symbol.svg" alt="" width="20" height="16">
           </button>
-          <span class="topbar-crumb" id="topbar-crumb">工作区 / DISCORD BOT</span>
-          <span class="topbar-sep" aria-hidden="true">/</span>
           <h1 id="page-title">总览</h1>
         </div>
         <div class="top-actions">

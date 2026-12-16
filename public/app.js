@@ -417,15 +417,40 @@ async function restoreSession() {
     showLogin();
   }
 }
+const loginUsernameInput = $('#login-username');
+function sanitizeAlphanumericInput(input) {
+  if (!input) return;
+  const raw = input.value;
+  const cleaned = raw.replace(/[^A-Za-z0-9]/g, '');
+  if (cleaned === raw) return;
+  const pos = input.selectionStart;
+  const beforeCursor = typeof pos === 'number' ? raw.slice(0, pos).replace(/[^A-Za-z0-9]/g, '').length : cleaned.length;
+  input.value = cleaned;
+  try { input.setSelectionRange(beforeCursor, beforeCursor); } catch { /* ignore */ }
+}
+loginUsernameInput?.addEventListener('input', (event) => {
+  if (event.isComposing) return;
+  sanitizeAlphanumericInput(loginUsernameInput);
+});
+loginUsernameInput?.addEventListener('compositionend', () => {
+  sanitizeAlphanumericInput(loginUsernameInput);
+});
+
 $('#login-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const errorBox = $('#login-error');
   errorBox.textContent = '';
+  sanitizeAlphanumericInput(loginUsernameInput);
+  const username = $('#login-username').value.trim();
+  if (!/^[A-Za-z0-9]+$/.test(username)) {
+    errorBox.textContent = window.panelI18n ? window.panelI18n.text('账号仅支持输入英文字母和数字') : '账号仅支持输入英文字母和数字';
+    return;
+  }
   const button = event.submitter;
   button.disabled = true;
   try {
     const data = await window.loginCrypto.performLogin(
-      $('#login-username').value.trim(),
+      username,
       $('#login-password').value,
       api,
     );
@@ -485,10 +510,6 @@ function activateView(name) {
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  const crumb = $('#topbar-crumb');
-  if (crumb) {
-    crumb.textContent = '工作区 / DISCORD BOT';
-  }
   $('#page-title').textContent = pageNames[name] || '总览';
 }
 function reduceMotion() { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
@@ -1802,6 +1823,8 @@ function renderConflictMessages() {
     btn.disabled = !canResolve;
     sel.disabled = !canResolve;
     syncCheck.disabled = !canResolve;
+    sel.hidden = !canResolve;
+    syncLabel.hidden = !canResolve;
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       try {
@@ -1874,6 +1897,7 @@ function renderRoutingList() {
     const mgrTag = document.createElement('span');
     mgrTag.className = 'role-tag';
     mgrTag.textContent = r.managerUsername;
+    mgrTag.title = r.managerUsername;
     col2.append(mgrTag);
 
     const col3 = document.createElement('div');
