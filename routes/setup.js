@@ -87,7 +87,7 @@ function assertDbPath(dbPath) {
 async function handleSetupStatus(res, setupRequired) {
   // SEC-05: Hide internal host paths once initial setup is finished
   if (!setupRequired) {
-    return json(res, 200, { needsSetup: false });
+    return json(res, 200, { needsSetup: false, developerPreview: require('../lib/paths').DEVELOPER_MODE });
   }
   return json(res, 200, {
     needsSetup: true,

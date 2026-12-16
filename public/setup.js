@@ -421,6 +421,16 @@ systemDarkQuery?.addEventListener?.('change', (event) => {
     try {
       const status = await api('/api/setup/status');
       if (status?.needsSetup === false) {
+        if (status?.developerPreview) {
+          // DEVELOPER_MODE=1: read-only preview of the setup wizard.
+          // Setup write APIs still refuse; nothing can be re-initialized.
+          const banner = document.createElement('div');
+          banner.textContent = '开发者预览：初始化已完成，此页面仅供查看，无法重新初始化';
+          banner.style.cssText = 'position:sticky;top:0;z-index:99;padding:10px 16px;background:#92400e;color:#fff;font-weight:600;text-align:center';
+          document.body.prepend(banner);
+          ['#setup-code-send', '#setup-submit', '#setup-db-test'].forEach((sel) => { const el = document.querySelector(sel); if (el) el.disabled = true; });
+          return;
+        }
         window.location.replace('/');
         return;
       }

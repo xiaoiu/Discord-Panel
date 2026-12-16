@@ -392,6 +392,78 @@ function showApp() {
     loadRouting();
   }
 }
+
+// Idle policy: >10 min without interaction logs out but remembers the page;
+// >30 min clears the remembered page too (re-login lands on home).
+const IDLE_LOGOUT_MS = 10 * 60 * 1000;
+const IDLE_CLEAR_MS = 30 * 60 * 1000;
+const RETURNABLE_PAGES = new Set(Object.values(PAGE_ROUTES).concat(['/index.html']));
+let lastInteractionAt = Date.now();
+let lastActivityPingAt = 0;
+function sanitizeReturnTo(value) {
+  if (!RETURNABLE_PAGES.has(value)) return null;
+  return value === '/index.html' ? '/' : value;
+}
+function rememberReturnTo(page, since) {
+  const target = sanitizeReturnTo(page);
+  try {
+    if (target && target !== '/') {
+      sessionStorage.setItem('panel_return_to', JSON.stringify({ page: target, since: since || Date.now() }));
+    } else {
+      sessionStorage.removeItem('panel_return_to');
+    }
+  } catch { /* storage unavailable */ }
+}
+function takeReturnTo() {
+  try {
+    const raw = sessionStorage.getItem('panel_return_to');
+    sessionStorage.removeItem('panel_return_to');
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || Date.now() - Number(saved.since || 0) > IDLE_CLEAR_MS) return null;
+    return sanitizeReturnTo(saved.page);
+  } catch { return null; }
+}
+function showLoginNotice(message) {
+  const errorBox = $('#login-error');
+  if (errorBox && message) errorBox.textContent = message;
+}
+function handleIdleLogout(cleared, message) {
+  if (cleared) {
+    try { sessionStorage.removeItem('panel_return_to'); } catch { /* ignore */ }
+  } else {
+    rememberReturnTo(window.location.pathname, lastInteractionAt);
+  }
+  currentUser = null;
+  csrfToken = '';
+  showLogin();
+  showLoginNotice(message || (cleared
+    ? '长时间未操作，登录会话已清除，请重新登录'
+    : '超过 10 分钟未操作，已自动退出登录，重新登录后回到刚才的页面'));
+}
+function noteInteraction() {
+  lastInteractionAt = Date.now();
+  if (!currentUser || !csrfToken) return;
+  if (Date.now() - lastActivityPingAt < 60 * 1000) return;
+  lastActivityPingAt = Date.now();
+  fetch('/api/session/activity', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    body: JSON.stringify({ page: window.location.pathname }),
+  }).catch(() => { /* next API call surfaces expiry */ });
+}
+['pointerdown', 'keydown', 'click', 'touchstart'].forEach((name) => {
+  window.addEventListener(name, noteInteraction, { passive: true });
+});
+setInterval(() => {
+  if (!currentUser) return;
+  const idleMs = Date.now() - lastInteractionAt;
+  if (idleMs > IDLE_CLEAR_MS) handleIdleLogout(true);
+  else if (idleMs > IDLE_LOGOUT_MS) handleIdleLogout(false);
+}, 30 * 1000);
+
 async function api(path, options = {}) {
   const { allow401 = false, ...fetchOpts } = options;
   const method = (fetchOpts.method || 'GET').toUpperCase();
@@ -401,8 +473,12 @@ async function api(path, options = {}) {
   const response = await fetch(path, { ...fetchOpts, method, headers, credentials: 'same-origin', cache: 'no-store' });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && path !== '/api/login' && !allow401) {
-    showLogin();
-    throw new Error('登录已过期，请重新登录');
+    if (data.code === 'idle_cleared') handleIdleLogout(true, data.error);
+    else if (data.code === 'idle_logout') {
+      if (data.returnTo) rememberReturnTo(data.returnTo, lastInteractionAt);
+      handleIdleLogout(false, data.error);
+    } else showLogin();
+    throw new Error(data.error || '登录已过期，请重新登录');
   }
   if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`);
   return data;
@@ -414,6 +490,8 @@ async function restoreSession() {
     csrfToken = data.csrf;
     showApp();
   } catch {
+    // Unauthenticated deep link: remember the page like the 10-minute tier.
+    if (!currentUser) rememberReturnTo(window.location.pathname, Date.now());
     showLogin();
   }
 }
@@ -456,7 +534,13 @@ $('#login-form')?.addEventListener('submit', async (event) => {
     );
     currentUser = data.user;
     csrfToken = data.csrf;
+    lastInteractionAt = Date.now();
     $('#login-password').value = '';
+    const returnTo = takeReturnTo();
+    if (returnTo && returnTo !== window.location.pathname) {
+      window.location.replace(returnTo);
+      return;
+    }
     showApp();
   } catch (e) {
     errorBox.textContent = e.message;
@@ -470,6 +554,7 @@ $('#login-form')?.addEventListener('submit', async (event) => {
 });
 $('#logout-button')?.addEventListener('click', async () => {
   try { await api('/api/logout', { method: 'POST', body: '{}' }); } catch { /* always return to login */ }
+  try { sessionStorage.removeItem('panel_return_to'); } catch { /* ignore */ }
   showLogin();
 });
 

@@ -118,7 +118,7 @@ async function main() {
           message: String(err?.message || 'unknown').replace(/https?:\/\/\S+/gi, '[redacted]').slice(0, 160),
         });
       }
-      json(res, status, { error: status === 500 ? '服务器暂时无法处理请求' : err.message });
+      json(res, status, { error: status === 500 ? '服务器暂时无法处理请求' : err.message, ...(err.code ? { code: err.code } : {}), ...(err.returnTo ? { returnTo: err.returnTo } : {}) });
     });
   });
 
