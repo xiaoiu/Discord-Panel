@@ -187,7 +187,7 @@ function updateTlsStatus() {
   if (footer) footer.textContent = secure ? 'HTTPS 加密连接' : 'HTTP 明文连接 · 请避免在不可信网络登录';
 }
 updateTlsStatus();
-const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', accounts: '账户列表', collaboration: '账户与协作', audit: '操作记录' };
+const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', accounts: '账户列表', collaboration: '账户管理', audit: '操作记录' };
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -198,7 +198,7 @@ function showToast(message, options = false) {
   if (!stack) return;
   const isObj = options && typeof options === 'object';
   const error = isObj ? (options.type === 'error' || Boolean(options.error)) : Boolean(options);
-  const type = isObj && ['success', 'warning', 'error', 'info'].includes(options.type)
+  const type = isObj && ['success', 'warning', 'error', 'info', 'neutral'].includes(options.type)
     ? options.type
     : (error ? 'error' : 'success');
   const customTitle = isObj && options.title ? options.title : null;
@@ -1138,23 +1138,21 @@ function renderHistory(animate = false) {
     meta.append(avatar, author);
     if (message.author.bot) { const bot = document.createElement('span'); bot.className = 'message-bot'; bot.textContent = 'BOT'; meta.append(bot); }
     const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已处理', routing_error: '路由校验异常 · 已拦截', dedicated_target_unavailable: '专属目标未启用 · 已拦截' };
-    const stateClass = message.makeStatus === 'sent' || message.makeStatus === 'conflict_resolved'
-      ? ' state-sent'
-      : message.makeStatus === 'dry_run' || message.makeStatus === 'routing_conflict'
-        ? ' state-dry'
-        : (message.makeStatus === 'failed' || message.makeStatus === 'partial_failure' || message.makeStatus === 'routing_error' || message.makeStatus === 'dedicated_target_unavailable')
-          ? ' state-error'
-          : '';
-    const makeState = document.createElement('span'); makeState.className = `message-state${stateClass}`; makeState.textContent = makeLabels[message.makeStatus] || message.makeStatus || '已归档'; meta.append(makeState);
-    if (message.conflictFlag) {
-      item.classList.add('has-conflict');
-      const reasonText = message.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的';
+    const makeState = document.createElement('span');
+    if (['routing_conflict', 'conflict_resolved', 'dedicated_target_unavailable'].includes(message.makeStatus)) {
+      makeState.className = 'routing-status';
+    } else {
+      makeState.className = 'message-state';
+      if (message.makeStatus === 'sent') makeState.classList.add('state-sent');
+      if (message.makeStatus === 'dry_run') makeState.classList.add('state-dry');
+      if (['failed', 'partial_failure', 'routing_error'].includes(message.makeStatus)) makeState.classList.add('state-error');
+    }
+    makeState.textContent = makeLabels[message.makeStatus] || message.makeStatus || '已归档';
+    meta.append(makeState);
+    if (message.conflictFlag && message.makeStatus !== 'routing_conflict') {
       const warn = document.createElement('span');
-      warn.className = 'conflict-badge';
-      warn.tabIndex = 0;
-      warn.setAttribute('title', reasonText);
-      warn.setAttribute('data-conflict-tip', reasonText);
-      warn.textContent = '⚠️ 冲突未转发';
+      warn.className = 'routing-status';
+      warn.textContent = '冲突未转发';
       meta.append(warn);
     }
     const time = document.createElement('time'); time.className = 'message-time'; time.dateTime = message.timestamp; time.textContent = new Date(message.timestamp).toLocaleString('zh-CN', { hour12: false }); meta.append(time);
@@ -1671,10 +1669,6 @@ function renderRoutingMetrics() {
   setNum('#routing-stat-conflict-users', conflictUsers.length);
   setNum('#routing-stat-conflict-msgs', conflictMsgs.length);
   setNum('#routing-stat-alerts', alerts.length);
-
-  $('#routing-metric-conflict-users')?.classList.toggle('is-warn', conflictUsers.length > 0);
-  $('#routing-metric-conflict-msgs')?.classList.toggle('is-warn', conflictMsgs.length > 0);
-  $('#routing-metric-alerts')?.classList.toggle('is-danger', alerts.length > 0);
 }
 
 function renderDedicatedTargetAlerts() {
@@ -1690,22 +1684,22 @@ function renderDedicatedTargetAlerts() {
   }
   root.replaceChildren();
   if (!list.length) {
-    root.innerHTML = '<div class="routing-clear-state"><span class="routing-clear-dot" aria-hidden="true"></span><span>专属 Webhook 通道状态正常，当前无停发告警</span></div>';
+    root.innerHTML = '<div class="routing-clear-state">专属 Webhook 通道状态正常，当前无停发告警</div>';
     return;
   }
   const frag = document.createDocumentFragment();
   for (const msg of list) {
     const card = document.createElement('article');
-    card.className = 'conflict-card is-danger';
+    card.className = 'conflict-card';
     const head = document.createElement('div');
     head.className = 'conflict-card-head';
     const warn = document.createElement('span');
-    warn.className = 'pill danger';
+    warn.className = 'routing-status';
     warn.textContent = '专属目标失效 · 已停发';
     const author = document.createElement('strong');
     author.textContent = msg.displayName || msg.volunteerName || '未知志愿者';
     const mgr = document.createElement('span');
-    mgr.className = 'pill neutral';
+    mgr.className = 'routing-status';
     mgr.textContent = `负责管理者：${msg.routingManager || '未分配'}`;
     const time = document.createElement('time');
     time.className = 'message-time';
@@ -1729,30 +1723,26 @@ function renderConflictMessages() {
   if (card) card.classList.toggle('is-clear', !list.length);
   if (pill) {
     pill.hidden = !list.length;
-    pill.textContent = `⚠️ ${list.length} 条待确认`;
+    pill.textContent = `${list.length} 条待确认`;
   }
   root.replaceChildren();
   if (!list.length) {
-    root.innerHTML = '<div class="routing-clear-state"><span class="routing-clear-dot" aria-hidden="true"></span><span>暂无待处理冲突消息，冲突触发时将自动拦截并标记 ⚠️ 显示于此</span></div>';
+    root.innerHTML = '<div class="routing-clear-state">暂无待处理冲突消息</div>';
     return;
   }
   const frag = document.createDocumentFragment();
   for (const msg of list) {
     const card = document.createElement('article');
     card.className = 'conflict-card';
-    const reason = msg.conflictReason || routingData.conflictReasonDefault || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的';
     const head = document.createElement('div');
     head.className = 'conflict-card-head';
     const warn = document.createElement('span');
-    warn.className = 'conflict-badge';
-    warn.tabIndex = 0;
-    warn.setAttribute('title', reason);
-    warn.setAttribute('data-conflict-tip', reason);
-    warn.textContent = '⚠️ 冲突未转发';
+    warn.className = 'routing-status';
+    warn.textContent = '冲突未转发';
     const author = document.createElement('strong');
     author.textContent = `${msg.displayName} (UserID: ${msg.userId})`;
     const mgrInfo = document.createElement('span');
-    mgrInfo.className = 'pill neutral';
+    mgrInfo.className = 'routing-status';
     mgrInfo.textContent = `涉及管理者：${(msg.conflictManagers || []).join(' / ') || '多位管理者'}`;
     const time = document.createElement('time');
     time.className = 'message-time';
@@ -1867,7 +1857,7 @@ function renderRoutingList() {
   const frag = document.createDocumentFragment();
   for (const r of filtered) {
     const row = document.createElement('div');
-    row.className = `routing-row${r.conflict ? ' is-conflict' : ''}`;
+    row.className = 'routing-row';
 
     const col1 = document.createElement('div');
     const uid = document.createElement('div');
@@ -1887,21 +1877,8 @@ function renderRoutingList() {
     col2.append(mgrTag);
 
     const col3 = document.createElement('div');
-    if (r.conflict) {
-      const reason = r.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的';
-      const warn = document.createElement('span');
-      warn.className = 'conflict-badge';
-      warn.tabIndex = 0;
-      warn.setAttribute('title', reason);
-      warn.setAttribute('data-conflict-tip', reason);
-      warn.textContent = `⚠️ 冲突 (${r.conflictManagers.join(' / ')})`;
-      col3.append(warn);
-    } else {
-      const ok = document.createElement('span');
-      ok.className = 'pill success';
-      ok.textContent = '唯一归属';
-      col3.append(ok);
-    }
+    col3.className = 'routing-status';
+    col3.textContent = r.conflict ? `冲突 (${r.conflictManagers.join(' / ')})` : '唯一归属';
 
     const col4 = document.createElement('div');
     col4.className = 'routing-row-actions';
@@ -1993,6 +1970,45 @@ document.querySelectorAll('[data-intake-tab]').forEach((tab) => {
     });
   });
 });
+
+function setupRoutingExpansion() {
+  const restore = $('#routing-restore');
+  if (!restore) return;
+  const main = $('#main-content');
+  $('.top-actions').prepend(restore);
+  const button = $('.routing-expand');
+  const card = $('.routing-roster-card');
+  let pageOffset = 0;
+  let motion;
+
+  function toggle(expanding) {
+    const before = card.getBoundingClientRect();
+    motion?.cancel();
+    if (expanding) pageOffset = main.scrollTop;
+    document.body.classList.toggle('roster-expanded', expanding);
+    restore.hidden = !expanding;
+    main.scrollTop = expanding ? 0 : pageOffset;
+    (expanding ? restore : button).focus({ preventScroll: true });
+
+    const after = card.getBoundingClientRect();
+    if (reduceMotion() || !after.width || !after.height) return;
+    const dx = before.left - after.left;
+    const dy = before.top - after.top;
+    const sx = before.width / after.width;
+    const sy = before.height / after.height;
+    motion = card.animate([
+      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
+      { transform: 'none' },
+    ], { duration: 300, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+  }
+
+  button.addEventListener('click', () => toggle(true));
+  restore.addEventListener('click', () => toggle(false));
+  document.addEventListener('keydown', (event) => {
+    if (!restore.hidden && event.key === 'Escape' && !event.defaultPrevented) toggle(false);
+  });
+}
+setupRoutingExpansion();
 
 $('#refresh-routing')?.addEventListener('click', loadRouting);
 $('#routing-search')?.addEventListener('input', renderRoutingList);
@@ -2087,6 +2103,12 @@ function renderImportPreview(data, filePayload) {
 
   const pendingNumbers = new Set(data.pendingRowNumbers || []);
   const pendingRows = (data.rows || []).filter((row) => pendingNumbers.has(row.rowNumber));
+  const reviewList = document.createElement('div');
+  reviewList.className = 'routing-review-list';
+  reviewList.setAttribute('role', 'region');
+  reviewList.setAttribute('aria-label', '待确认行');
+  reviewList.tabIndex = 0;
+  if (pendingRows.length) root.append(reviewList);
   const resolutionInputs = new Map();
   for (const row of pendingRows) {
     const card = document.createElement('div');
@@ -2169,7 +2191,7 @@ function renderImportPreview(data, filePayload) {
     inputs.skip = skip;
 
     resolutionInputs.set(row.rowNumber, inputs);
-    root.append(card);
+    reviewList.append(card);
   }
 
   const selectedUserId = ({ card, manualUserId }) =>
@@ -2309,8 +2331,8 @@ $('#routing-add-form')?.addEventListener('submit', async (event) => {
     showToast('志愿者路由已保存。', { title: TOAST_SOURCE.routing, type: 'success' });
     if (result.conflict) {
       showToast(
-        `⚠️ 检测到跨管理者冲突：${result.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的'}`,
-        { title: TOAST_SOURCE.routing, type: 'warning' },
+        `检测到跨管理者冲突：${result.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的'}`,
+        { title: TOAST_SOURCE.routing, type: 'neutral' },
       );
     }
     await loadRouting();

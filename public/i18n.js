@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const TRANSLATED_ATTRS = ['placeholder', 'aria-label', 'title', 'data-conflict-tip'];
+  const TRANSLATED_ATTRS = ['placeholder', 'aria-label', 'title'];
   const ATTR_SELECTOR = TRANSLATED_ATTRS.map((a) => `[${a}]`).join(',');
 
   const messages = {
@@ -39,7 +39,7 @@
     '系统管理': 'Administration',
     '总览': 'Overview',
     '志愿者路由': 'Volunteer Routing',
-    '账户与协作': 'Accounts & Collaboration',
+    '账户管理': 'Account Management',
     '展开子菜单': 'Toggle submenu',
     '操作记录': 'Audit Log',
     '退出登录': 'Sign out',
@@ -121,8 +121,8 @@
     '管理志愿者路由与冲突裁决': 'Manage volunteer routing & conflicts',
     '志愿者路由已启用': 'Volunteer routing is active',
     '志愿者加密路由已启用': 'Volunteer routing is active',
-    '支持导入 .xlsx 表格建立志愿者与管理者的路由映射；检测到同一 UserID 归属冲突时自动保留消息、暂停转发并标记黄色警告 ⚠️ 等待上级确认。': 'Import .xlsx rosters to map volunteers to managers. When a UserID appears on multiple rosters, messages are archived locally, held from Make delivery, and flagged with a yellow warning ⚠️ until ownership is confirmed.',
-    '支持导入 .xlsx 表格建立志愿者与管理者的加密映射；检测到同一 UserID 归属冲突时自动保留消息、暂停转发并标记黄色警告 ⚠️ 等待上级裁决。': 'Import .xlsx rosters to map volunteers to managers. When a UserID appears on multiple rosters, messages are archived locally, held from Make delivery, and flagged with a yellow warning ⚠️ until ownership is confirmed.',
+    '支持导入 .xlsx 表格建立志愿者与管理者的路由映射；检测到同一 UserID 归属冲突时自动保留消息、暂停转发，等待上级确认。': 'Import .xlsx rosters to map volunteers to managers. When a UserID appears on multiple rosters, messages are saved locally and held from delivery to Make until ownership is confirmed.',
+    '支持导入 .xlsx 表格建立志愿者与管理者的加密映射；检测到同一 UserID 归属冲突时自动保留消息、暂停转发，等待上级裁决。': 'Import .xlsx rosters to map volunteers to managers. When a UserID appears on multiple rosters, messages are saved locally and held from delivery to Make until ownership is confirmed.',
     '尚未启用志愿者自动分配': 'Volunteer auto-assignment is not enabled',
     '后续可扩展为上传志愿者名单、按已定义的映射规则路由给管理者；分配规则尚未确定，因此目前不会创建或触发该流程。': 'Reserved for uploading volunteer rosters and routing messages to managers based on mapping rules.',
 
@@ -169,7 +169,7 @@
     '冲突已裁决': 'Conflict resolved',
     '路由校验异常 · 已拦截': 'Routing error · blocked',
     '专属目标未启用 · 已拦截': 'Dedicated target disabled · blocked',
-    '⚠️ 冲突未转发': '⚠️ Conflict held',
+    '冲突未转发': 'Conflict held',
     '前往志愿者路由确认归属 →': 'Confirm ownership in Volunteer Routing →',
     '未知用户': 'Unknown user',
     '（无文字内容）': '(no text content)',
@@ -230,7 +230,6 @@
     // Volunteer Routing & Conflict Resolution
     '下载 .xlsx 模板': 'Download .xlsx Template',
     '刷新状态': 'Refresh',
-    '管理志愿者 UserID 与负责管理者的路由映射，拦截并处理跨名单归属冲突': 'Manage volunteer UserID routing mappings and resolve cross-roster ownership conflicts',
     '路由映射': 'Routing mappings',
     '当前视角可见条目': 'Visible in current scope',
     '冲突 UserID': 'Conflicting UserIDs',
@@ -240,10 +239,8 @@
     '专属目标告警': 'Target alerts',
     '失效已停发': 'Paused on target failure',
     '待处理冲突消息': 'Pending Conflict Messages',
-    '同分支冲突由中层处理 · 跨中层冲突由 BOSS 处理': 'Same-branch conflicts: middle · Cross-branch conflicts: BOSS',
-    '暂无待处理冲突消息，冲突触发时将自动拦截并标记 ⚠️ 显示于此': 'No pending conflict messages. Conflicts are automatically held and marked ⚠️ here',
+    '暂无待处理冲突消息': 'No pending conflict messages',
     '专属 Webhook 失效告警': 'Dedicated Webhook Failure Alerts',
-    '目标失效即停发，不向其他通道广播': 'Delivery pauses on target failure; never broadcast elsewhere',
     '专属 Webhook 通道状态正常，当前无停发告警': 'All dedicated webhook targets are healthy with no paused alerts',
     '专属目标失效 · 已停发': 'Dedicated target unavailable · paused',
     '路由名单': 'Routing Roster',
@@ -255,7 +252,10 @@
     '操作': 'Actions',
     '调整搜索关键词或关闭“仅看冲突”即可查看全部条目': 'Adjust your search keyword or turn off “Conflicts only” to view all entries',
     '在右侧上传 .xlsx 表格或添加单条映射，导入后自动保存至数据库': 'Upload an .xlsx sheet or add a single entry on the right to save mappings',
-    '录入与同步': 'Intake & Sync',
+    '放大路由名单': 'Expand routing list',
+    '还原视图': 'Restore view',
+    '待确认行': 'Rows to review',
+    '导入与同步': 'Import & Sync',
     '批量导入': 'Batch import',
     '志愿者': 'Volunteer',
     'Make 目标 ID': 'Make target ID',
@@ -295,8 +295,8 @@
     '志愿者路由已保存。': 'Volunteer routing entry saved.',
     '跨中层冲突 · 仅 BOSS 可处理': 'Cross-middle conflict · BOSS only',
     '处理路由冲突': 'Routing conflict resolved',
-    '多名单重复 UserID 自动拦截转发，等待上级确认归属': 'Duplicate UserIDs across rosters are held from forwarding until ownership is confirmed',
-    '普通管理者仅可将冲突归属让渡给对方，不可自行认领': 'Managers can only yield contested ownership to the other party',
+    '多名单重复人员将等待确认后发送': 'Messages from people on multiple rosters are sent only after ownership is confirmed.',
+    '管理者仅可将冲突归属让渡给对方，不可自行认领': 'Managers can only yield ownership to the other manager. They cannot claim it for themselves.',
     'BOSS 全局视角': 'BOSS global view',
     '表格导入（.xlsx）': 'Excel Import (.xlsx)',
     '按权限隔离视图': 'Role-scoped view',
@@ -305,12 +305,12 @@
     '支持表头：UserID、志愿者姓名、负责管理者、Make目标ID(可选)、备注(可选)。': 'Supported columns: UserID, Volunteer Name, Manager, Make Target ID (optional), Note (optional).',
     '默认负责管理者（表格未填时生效）': 'Default manager (when blank in sheet)',
     '导入并加密保存': 'Import & Encrypt',
-    '支持通过 Excel（.xlsx）表格导入志愿者名单并经 AES-256-GCM 加密写入数据库。若同一 UserID 同时出现在多位管理者名单中，涉及的管理者、其上级中层与 BOSS 均可查看；跨中层冲突仅 BOSS 最终裁决，Bot 收到其消息后将保留入库、暂不转发并标记黄色警告，等待上级确认归属。': 'Import volunteer rosters from Excel (.xlsx) spreadsheets with AES-256-GCM database encryption. If a UserID appears on multiple managers’ rosters, the involved managers, their supervising middles, and BOSS can view it, and incoming messages are archived locally without forwarding—flagged with a yellow warning ⚠️ until ownership is confirmed.',
+    '支持通过 Excel（.xlsx）表格导入志愿者名单并经 AES-256-GCM 加密写入数据库。若同一 UserID 同时出现在多位管理者名单中，涉及的管理者、其上级中层与 BOSS 均可查看；跨中层冲突仅 BOSS 最终裁决，Bot 收到其消息后将保留入库、暂不转发，等待上级确认归属。': 'Import volunteer rosters from Excel (.xlsx) spreadsheets with AES-256-GCM database encryption. If a UserID appears on multiple managers’ rosters, the involved managers, their supervising middles, and BOSS can view it, and incoming messages are archived locally without forwarding until ownership is confirmed.',
     '待确认冲突消息': 'Pending Conflict Messages',
-    '⚠️ 0 条待确认': '⚠️ 0 pending',
-    '同一 UserID 存在于多个管理者名单时，消息不会被转发，而是保留在此并标记黄色警告 ⚠️；同分支冲突可由中层裁决，跨中层冲突仅 BOSS 最终裁决；管理者只能让渡给对方。': 'When a UserID is listed under multiple managers, incoming messages are held here with a yellow warning ⚠️ instead of being forwarded. A same-branch middle or BOSS must review and confirm ownership.',
+    '0 条待确认': '0 pending',
+    '同一 UserID 存在于多个管理者名单时，消息不会被转发，而是保留在此；同分支冲突可由中层裁决，跨中层冲突仅 BOSS 最终裁决；管理者只能让渡给对方。': 'When a UserID is listed under multiple managers, incoming messages are held here instead of being forwarded. A same-branch middle or BOSS must review and confirm ownership.',
     '当前没有待确认的冲突消息': 'No pending conflict messages',
-    '当同一 UserID 同时存在于多位管理者名单中且收到消息时，系统会自动拦截转发、保留消息并标记黄色警告 ⚠️ 在此等待上级确认。': 'When a message arrives from a UserID listed on multiple managers’ rosters, forwarding is paused automatically and the message is held here with a yellow warning ⚠️ awaiting confirmation.',
+    '当同一 UserID 同时存在于多位管理者名单中且收到消息时，系统会自动拦截转发、将消息保留在此，等待上级确认。': 'When a message arrives from a UserID listed on multiple managers’ rosters, forwarding is paused automatically and the message is held here awaiting confirmation.',
     '多位管理者': 'Multiple managers',
     '同步清理重复路由': 'Remove duplicate roster entries',
     '确认归属': 'Confirm ownership',
@@ -322,7 +322,7 @@
     '没有匹配的路由记录': 'No matching routing entries',
     '尚未导入志愿者路由名单': 'No volunteer roster imported yet',
     '请调整筛选关键词或关闭“仅看冲突条目”。': 'Adjust your filter keyword or turn off “Conflicts only”.',
-    '点击上方“下载 .xlsx 模板”，填好后导入即可加密存入数据库。': 'Click “Download .xlsx Template” above, fill in your roster, and import it to store encrypted mappings.',
+    '点击“下载 .xlsx 模板”，填好后导入即可加密存入数据库。': 'Click “Download .xlsx Template”, fill in your roster, and import it to store encrypted mappings.',
     '未填姓名': 'Unnamed volunteer',
     '唯一归属': 'Assigned',
     '志愿者 UserID（17–20 位数字）': 'Volunteer UserID (17–20 digits)',
@@ -339,9 +339,9 @@
     '仅支持 .xlsx 格式的 Excel 文件。': 'Only .xlsx Excel files are supported.',
     '正在解析并加密导入数据库…': 'Parsing and encrypting entries into the database…',
     '志愿者路由已加密保存。': 'Volunteer routing entry encrypted and saved.',
-    '⚠️ 检测到跨管理者冲突': '⚠️ Cross-manager conflict detected',
+    '检测到跨管理者冲突': 'Cross-manager conflict detected',
 
-    // Accounts & Collaboration
+    // Account Management
     '账户列表': 'Accounts',
     '账户列表 · Discord 志愿者控制台': 'Accounts · Discord Volunteer Console',
     '查看与管理当前视角下的全部面板账户，支持按用户名搜索、按角色筛选及调整权限': 'View and manage panel accounts in your scope with search, role filtering, and permission controls',
@@ -421,14 +421,14 @@
     '记录登录、密码变更、账户与安全设置操作。点击进入二级页面查看完整审计列表。': 'Tracks sign-ins, password changes, account updates, and safety mode switches. Open the audit log to inspect all events.',
     '查看操作记录': 'View audit log',
     '志愿者 → 管理者路由': 'Volunteer → Manager Routing',
-    '支持 .xlsx 表格加密导入志愿者名单；冲突 UserID 涉及的管理者、其上级中层与 BOSS 可见；跨中层冲突仅 BOSS 最终裁决，冲突消息暂停转发并打黄色警告 ⚠️ 等待裁决。': 'Import .xlsx volunteer rosters with encrypted storage. Conflicting UserIDs are visible to the involved managers, their supervising middles, and BOSS; messages are held with a yellow warning ⚠️ until resolved.',
+    '支持 .xlsx 表格加密导入志愿者名单；冲突 UserID 涉及的管理者、其上级中层与 BOSS 可见；跨中层冲突仅 BOSS 最终裁决，冲突消息暂停转发，等待裁决。': 'Import .xlsx volunteer rosters with encrypted storage. Conflicting UserIDs are visible to the involved managers, their supervising middles, and BOSS; messages are held until resolved.',
     '未启用': 'Not enabled',
     '预留扩展方向：上传志愿者名单、配置管理者映射、生成对应 Make 路由目标。当前未收集名单或映射规则，故保持关闭。': 'Reserved for uploading volunteer rosters and routing messages to assigned managers.',
     '自动分配与推送': 'Automatic assignment & delivery',
     '不可用 · 等待规则定义': 'Unavailable · awaiting rules',
 
     // Audit Log
-    '返回账户与协作': 'Back to Accounts & Collaboration',
+    '返回账户管理': 'Back to Account Management',
     'AUDIT LOG': 'AUDIT LOG',
     '记录登录、密码变更、账户管理与安全模式切换操作。BOSS 可见全部；中层仅见自己与下属管理者范围；管理者仅见自己。': 'Logs sign-ins, password changes, account management, and safety mode changes. BOSS sees all; middles see themselves and subordinate managers; managers see only themselves.',
     '审计记录 · 按作用域可见': 'Audit log · scoped visibility',
@@ -543,7 +543,7 @@
     '服务器与频道 · Discord 志愿者控制台': 'Servers & Channels · Discord Volunteer Console',
     'Make Webhook · Discord 志愿者控制台': 'Make Webhooks · Discord Volunteer Console',
     '志愿者路由 · Discord 志愿者控制台': 'Volunteer Routing · Discord Volunteer Console',
-    '账户与协作 · Discord 志愿者控制台': 'Accounts & Collaboration · Discord Volunteer Console',
+    '账户管理 · Discord 志愿者控制台': 'Account Management · Discord Volunteer Console',
     '操作记录 · Discord 志愿者控制台': 'Audit Log · Discord Volunteer Console',
 
     // Validation & Backend API error messages
@@ -706,7 +706,7 @@
     [/^管理者视角 · (.+?)（仅本人名单与涉及本人的冲突）$/, 'Manager view · $1 (own roster and own conflicts only)'],
     [/^中层视角 · (.+)$/, 'Middle view · $1'],
     [/^管理者视角 · (.+)$/, 'Manager view · $1'],
-    [/^⚠️ (\d+) 条待确认$/, '⚠️ $1 pending'],
+    [/^(\d+) 条待确认$/, '$1 pending'],
     [/^(\d+) 条$/, '$1'],
     [/^涉及管理者：(.+)$/, (_, list) => `Managers involved: ${list === '多位管理者' ? 'Multiple managers' : list}`],
     [/^消息 ID: (\S+) · 频道: (\S+)$/, 'Message ID: $1 · Channel: $2'],
@@ -716,7 +716,7 @@
     [/^(?:共 )?(\d+) 条映射$/, (_, total) => `${total} ${Number(total) === 1 ? 'mapping' : 'mappings'}`],
     [/^未填姓名 · (.+)$/, 'Unnamed volunteer · $1'],
     [/^管理者：(.+)$/, 'Manager: $1'],
-    [/^⚠️ 冲突 \((.+)\)$/, '⚠️ Conflict ($1)'],
+    [/^冲突 \((.+)\)$/, 'Conflict ($1)'],
     [/^归属给 (.+)$/, 'Assign to $1'],
     [/^确认将 UserID (\S+) 唯一归属给管理者“(.+?)”，并移除其他冲突名单中的该 UserID？$/, 'Assign UserID $1 exclusively to manager “$2” and remove it from other conflicting rosters?'],
     [/^已将 (\S+) 确认归属给 (.+?)。$/, 'Assigned UserID $1 to $2.'],
@@ -726,9 +726,9 @@
       if (conf) out += `, and detected ${conf} cross-manager conflicting ${Number(conf) === 1 ? 'UserID' : 'UserIDs'}`;
       return `${out}.`;
     }],
-    [/^⚠️ 发现 (\d+) 个冲突 UserID：(.+)$/, (_, c) => `⚠️ ${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found: This UserID appears on two managers’ rosters and requires confirmation of ownership.`],
-    [/^⚠️ 检测到跨管理者冲突：(.+)$/, '⚠️ Cross-manager conflict detected: This UserID appears on two managers’ rosters and requires confirmation of ownership.'],
-    [/^⚠️ 发现 (\d+) 个冲突 UserID$/, (_, c) => `⚠️ ${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found`],
+    [/^发现 (\d+) 个冲突 UserID：(.+)$/, (_, c) => `${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found: This UserID appears on two managers’ rosters and requires confirmation of ownership.`],
+    [/^检测到跨管理者冲突：(.+)$/, 'Cross-manager conflict detected: This UserID appears on two managers’ rosters and requires confirmation of ownership.'],
+    [/^发现 (\d+) 个冲突 UserID$/, (_, c) => `${c} conflicting ${Number(c) === 1 ? 'UserID' : 'UserIDs'} found`],
     [/^显示 (\d+) \/ (\d+) 个账户$/, 'Showing $1 of $2 accounts'],
     [/^(\d+) 个账户$/, (_, c) => `${c} ${Number(c) === 1 ? 'account' : 'accounts'}`],
     [/^第 (\d+) 行：UserID 无效（需为 17–20 位数字）$/, 'Row $1: Invalid UserID (must be 17–20 digits)'],
@@ -814,7 +814,7 @@
     'webhooks': ['Make Webhook · Discord 志愿者控制台', 'Make Webhooks · Discord Volunteer Console'],
     'routing': ['志愿者路由 · Discord 志愿者控制台', 'Volunteer Routing · Discord Volunteer Console'],
     'accounts': ['账户列表 · Discord 志愿者控制台', 'Accounts · Discord Volunteer Console'],
-    'collaboration': ['账户与协作 · Discord 志愿者控制台', 'Accounts & Collaboration · Discord Volunteer Console'],
+    'collaboration': ['账户管理 · Discord 志愿者控制台', 'Account Management · Discord Volunteer Console'],
     'audit': ['操作记录 · Discord 志愿者控制台', 'Audit Log · Discord Volunteer Console'],
     'setup': ['开始向导 · Discord 志愿者控制台', 'Setup Wizard · Discord Volunteer Console'],
   };

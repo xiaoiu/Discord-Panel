@@ -1,13 +1,14 @@
 <!-- @view {"page": "routing", "title": "志愿者路由 · Discord 志愿者控制台"} -->
 <section class="view active routing-workspace" id="view-routing">
+  <button type="button" class="icon-button" id="routing-restore" aria-label="还原视图" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7"/></svg>
+  </button>
   <header class="section-intro routing-header">
     <div>
       <h2>志愿者路由</h2>
-      <p class="muted">管理志愿者 UserID 与负责管理者的路由映射，拦截并处理跨名单归属冲突</p>
     </div>
     <div class="intro-actions">
       <button id="refresh-routing" class="button subtle" type="button">刷新状态</button>
-      <a class="button secondary" id="download-routing-template" href="/api/routing/template.xlsx" download>下载 .xlsx 模板</a>
     </div>
   </header>
 
@@ -42,9 +43,8 @@
         <div class="card-heading compact-heading">
           <div class="routing-card-title-row">
             <h3>待处理冲突消息</h3>
-            <span id="conflict-msg-count-pill" class="pill warning" hidden>⚠️ 0 条待确认</span>
+            <span id="conflict-msg-count-pill" class="routing-meta-count" hidden>0 条待确认</span>
           </div>
-          <span class="routing-card-meta">同分支冲突由中层处理 · 跨中层冲突由 BOSS 处理</span>
         </div>
         <div id="conflict-message-list" class="conflict-list"></div>
       </article>
@@ -53,9 +53,8 @@
         <div class="card-heading compact-heading">
           <div class="routing-card-title-row">
             <h3>专属 Webhook 失效告警</h3>
-            <span id="dedicated-alert-count-pill" class="pill warning" hidden>⚠️ 0 条</span>
+            <span id="dedicated-alert-count-pill" class="routing-meta-count" hidden>0 条</span>
           </div>
-          <span class="routing-card-meta">目标失效即停发，不向其他通道广播</span>
         </div>
         <div id="dedicated-target-alert-list" class="conflict-list"></div>
       </article>
@@ -70,6 +69,9 @@
             <input id="routing-only-conflicts" type="checkbox">
             <span>仅看冲突</span>
           </label>
+          <button type="button" class="icon-button routing-expand" aria-label="放大路由名单">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg>
+          </button>
         </div>
 
         <div class="routing-filter-bar">
@@ -83,14 +85,14 @@
           <span class="align-right">操作</span>
         </div>
 
-        <div id="routing-list" class="routing-list"></div>
+        <div id="routing-list" class="routing-list" role="region" tabindex="0" aria-label="路由名单"></div>
       </article>
     </div>
 
     <aside class="routing-aside">
       <article class="panel-card routing-intake-card">
         <div class="card-heading compact-heading">
-          <h3>录入与同步</h3>
+          <h3>导入与同步</h3>
           <div class="routing-mode-tabs" role="tablist" aria-label="录入方式">
             <button type="button" class="routing-mode-tab active" role="tab" aria-selected="true" data-intake-tab="import">批量导入</button>
             <button type="button" class="routing-mode-tab" role="tab" aria-selected="false" data-intake-tab="single">单条新增</button>
@@ -98,6 +100,7 @@
         </div>
 
         <div class="routing-intake-pane active" data-intake-pane="import">
+          <a class="button secondary" id="download-routing-template" href="/api/routing/template.xlsx" download>下载 .xlsx 模板</a>
           <form id="routing-import-form" class="routing-stack-form">
             <label>Excel 文件（.xlsx）
               <input id="routing-xlsx-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
@@ -132,14 +135,8 @@
         </div>
 
         <div class="routing-rules-foot">
-          <div class="routing-rule-item">
-            <span class="routing-rule-dot is-amber" aria-hidden="true"></span>
-            <span>多名单重复 UserID 自动拦截转发，等待上级确认归属</span>
-          </div>
-          <div class="routing-rule-item">
-            <span class="routing-rule-dot is-muted" aria-hidden="true"></span>
-            <span>普通管理者仅可将冲突归属让渡给对方，不可自行认领</span>
-          </div>
+          <div class="routing-rule-item">多名单重复人员将等待确认后发送</div>
+          <div class="routing-rule-item">管理者仅可将冲突归属让渡给对方，不可自行认领</div>
         </div>
       </article>
     </aside>
