@@ -240,6 +240,10 @@
       setError(invalidAdmin);
       return;
     }
+    if (!/^[A-Za-z0-9]{8}$/.test(String($('#setup-code')?.value || '').trim())) {
+      setError('请输入 8 位初始化验证码（未收到私信时查看服务端日志）');
+      return;
+    }
     const button = $('#setup-submit');
     if (button) button.disabled = true;
     try {
@@ -254,6 +258,7 @@
           username: admin.username,
           loginSalt: material.loginSalt,
           loginVerifier: material.loginVerifier,
+          setupCode: String($('#setup-code')?.value || '').trim(),
         }),
       });
       const successDb = $('#success-db-path');
@@ -430,6 +435,21 @@ systemDarkQuery?.addEventListener?.('change', (event) => {
       if (ok) goTo(2);
     });
     $('#setup-back-2')?.addEventListener('click', () => goTo(1));
+    $('#setup-code-send')?.addEventListener('click', async () => {
+      const button = $('#setup-code-send');
+      const hint = $('#setup-code-hint');
+      if (button) button.disabled = true;
+      try {
+        const result = await api('/api/setup/code/send', { method: 'POST', body: '{}' });
+        if (hint && result?.hint) hint.textContent = result.hint;
+        showToast(result?.hint || '验证码已发送', { title: SETUP_TOAST_SOURCE, type: 'success' });
+      } catch (error) {
+        setError(error.message);
+        showToast(error.message, { title: SETUP_TOAST_SOURCE, type: 'error' });
+      } finally {
+        if (button) button.disabled = false;
+      }
+    });
     $('#setup-next-2')?.addEventListener('click', () => {
       const invalid = validateAdminForm();
       if (invalid) {

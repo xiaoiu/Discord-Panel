@@ -26,6 +26,51 @@ const { applyHistorySchema, isAllowedHistoryDbPath } = require('../history-schem
 const accounts = require('../lib/accounts-db');
 const { ensureServerEccKey, createRootCredential, validateLoginMaterial } = require('../lib/security');
 const { clientIp } = require('../lib/session');
+const { createSetupCodeManager, META_KEY } = require('../lib/setup-code');
+const { sendSetupCodeDm } = require('../lib/setup-dm');
+
+function setupCodeManager() {
+  accounts.openAccountsDb();
+  return createSetupCodeManager({
+    storage: {
+      get: () => accounts.getMeta(META_KEY),
+      set: (value) => accounts.setMeta(META_KEY, value || ''),
+    },
+    sendDm: (code) => sendSetupCodeDm(code),
+  });
+}
+
+// Per-IP throttle for code requests/verifications on top of the global
+// resend cooldown and per-code attempt cap.
+const setupCodeHits = new Map();
+function throttleSetupCode(ip) {
+  const now = Date.now();
+  const hits = (setupCodeHits.get(ip) || []).filter((t) => now - t < 10 * 60 * 1000);
+  if (hits.length >= 30) throw new HttpError(429, '请求过于频繁，请稍后再试');
+  hits.push(now);
+  setupCodeHits.set(ip, hits);
+}
+
+async function handleSetupCodeSend(req, res, setupRequired) {
+  if (!setupRequired) throw new HttpError(409, '初始化向导已完成，无法再次运行');
+  throttleSetupCode(clientIp(req));
+  await readBody(req, 4 * 1024).catch(() => ({}));
+  const result = await setupCodeManager().requestCode();
+  if (!result.ok) {
+    return json(res, 429, {
+      error: '验证码发送过于频繁，请稍后再试',
+      retryAfterSeconds: result.retryAfterSeconds,
+    });
+  }
+  return json(res, 200, {
+    ok: true,
+    dmSent: result.dmSent,
+    expiresInSeconds: result.expiresInSeconds,
+    hint: result.dmSent
+      ? '验证码已通过 Discord 私信发送给 Bot 应用拥有者；收不到时请查看服务端日志。'
+      : '私信未能送达，验证码已打印在服务端日志中。',
+  });
+}
 
 let setupInFlight = false;
 
@@ -96,6 +141,13 @@ async function handleSetupComplete(req, res, setupRequired) {
     if (!matCheck.ok) {
       throw new HttpError(400, matCheck.error);
     }
+    throttleSetupCode(clientIp(req));
+    const codeCheck = setupCodeManager().verifyAndConsume(body.setupCode);
+    if (!codeCheck.ok) {
+      throw new HttpError(401, codeCheck.reason === 'missing' || codeCheck.reason === 'expired'
+        ? '验证码不存在或已过期，请重新发送验证码'
+        : '验证码不正确或已作废，请重新发送验证码');
+    }
     assertDbPath(dbPath);
 
     await fsp.mkdir(path.dirname(dbPath), { recursive: true, mode: 0o750 });
@@ -138,6 +190,7 @@ async function handleSetupComplete(req, res, setupRequired) {
       createRootCredential(loginVerifier);
       accounts.setInitialBossId(created.id);
       accounts.setMeta('setup_completed', '1');
+      accounts.setMeta(META_KEY, '');
       accounts.audit({ actor: username, action: 'setup.complete', target: username, ip, detail: { dbPath } });
     });
 
@@ -159,6 +212,9 @@ async function routeSetup(method, pathname, req, res, setupRequired) {
   }
   if (pathname === '/api/setup/database' && method === 'POST') {
     return handleSetupDatabase(req, res, setupRequired);
+  }
+  if (pathname === '/api/setup/code/send' && method === 'POST') {
+    return handleSetupCodeSend(req, res, setupRequired);
   }
   if (pathname === '/api/setup/complete' && method === 'POST') {
     return handleSetupComplete(req, res, setupRequired);

@@ -122,6 +122,7 @@ Type=simple
 User=discordpanel
 Group=discordconfig
 WorkingDirectory=$APP_ROOT
+EnvironmentFile=-/etc/discord-bot.env
 Environment=PANEL_STATE_DIR=$STATE_DIR
 Environment=PANEL_HOST=127.0.0.1
 Environment=PANEL_PORT=$PANEL_PORT

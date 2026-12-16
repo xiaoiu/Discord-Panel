@@ -108,6 +108,16 @@
           <section class="setup-step" data-step="3" aria-labelledby="step-done-title" hidden>
             <h2 id="step-done-title">确认并完成初始化</h2>
             <p class="muted">请核对下列信息。提交后将写入数据库配置并创建BOSS 账号。</p>
+            <div class="form-grid single">
+              <label>
+                初始化验证码
+                <input id="setup-code" name="setupCode" type="text" autocomplete="one-time-code" spellcheck="false" required minlength="8" maxlength="8" pattern="[A-Za-z0-9]{8}" placeholder="8 位验证码">
+                <span class="field-hint" id="setup-code-hint">验证码将通过 Discord 私信发送给 Bot 应用拥有者，并打印在服务端日志中；10 分钟内有效。</span>
+              </label>
+            </div>
+            <div class="setup-actions">
+              <button class="button secondary" type="button" id="setup-code-send">发送验证码</button>
+            </div>
             <dl class="setup-summary" id="setup-summary">
               <div><dt>数据库文件</dt><dd id="summary-db-path">—</dd></div>
               <div><dt>数据目录</dt><dd id="summary-state-dir">—</dd></div>
