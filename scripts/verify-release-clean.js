@@ -18,7 +18,7 @@ const FORBIDDEN_TOP_LEVEL = [
   'docs',
   'tests',
   'start-panel.sh',
-  'upgrade.sh',
+  'root-admin-bootstrap.txt',
   '.git',
   '.github',
   '.gitignore',
@@ -84,6 +84,7 @@ function collectFilesAndCheckForbidden(stageRoot) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       const rel = path.relative(stageRoot, full);
+      assertNoCjk(rel, 'release path');
       if (FORBIDDEN_ANY_DEPTH_NAMES.has(entry.name)) {
         throw new Error(`Forbidden path found in release stage: ${rel}`);
       }
@@ -176,10 +177,11 @@ function verifyStaticBoundaries(stageRoot, repoRoot, { allowMissingReadmeEn }) {
   }
 
   // 5. Shell syntax check & deploy.sh proxy config check
-  for (const shName of ['deploy.sh', 'uninstall.sh']) {
+  for (const shName of ['deploy.sh', 'upgrade.sh', 'uninstall.sh']) {
     const shPath = path.join(stageRoot, shName);
-    if (!fs.existsSync(shPath)) {
-      throw new Error(`Missing required script in stage: ${shName}`);
+    const stat = fs.lstatSync(shPath, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size === 0) {
+      throw new Error(`Missing or empty required script in stage: ${shName}`);
     }
     execFileSync('bash', ['-n', shPath], { stdio: 'pipe' });
   }
@@ -302,7 +304,9 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: stageRoot,
     env: {
-      ...process.env,
+      // Keep setup offline and isolate the smoke server from the caller's credentials and state.
+      PATH: process.env.PATH,
+      PANEL_ROOT_BOOTSTRAP_FILE: path.join(tmpStateDir, 'private', 'root-admin-bootstrap.txt'),
       NODE_PATH: nodeModulesInfo.nodeModulesDir,
       PANEL_STATE_DIR: tmpStateDir,
       PANEL_HOST: '127.0.0.1',

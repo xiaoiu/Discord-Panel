@@ -115,6 +115,7 @@ jobs:
             "admin-identity.js"
             "history-schema.js"
             "deploy.sh"
+            "upgrade.sh"
             "uninstall.sh"
           )
 
@@ -233,7 +234,7 @@ jobs:
             cat SHA256SUMS.txt
           )
 
-      - name: Verify LICENSE and English README in release archives
+      - name: Verify LICENSE, English README and upgrade.sh in release archives
         shell: bash
         env:
           PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
@@ -246,6 +247,11 @@ jobs:
           SCRIPTS_DIR="${PACKAGE_BASENAME}/scripts"
           TAR_ARCHIVE="dist/release/${PACKAGE_BASENAME}.tar.gz"
           ZIP_ARCHIVE="dist/release/${PACKAGE_BASENAME}.zip"
+
+          # Both formats must contain the exact updater that passed the stage checks.
+          UPGRADE_PATH="${PACKAGE_BASENAME}/upgrade.sh"
+          tar -xOzf "$TAR_ARCHIVE" "$UPGRADE_PATH" | cmp - "dist/stage/$UPGRADE_PATH"
+          unzip -p "$ZIP_ARCHIVE" "$UPGRADE_PATH" | cmp - "dist/stage/$UPGRADE_PATH"
 
           if ! tar -tzf "$TAR_ARCHIVE" | grep -Fx "$LICENSE_PATH" > /dev/null; then
             echo "Error: LICENSE not found in $TAR_ARCHIVE" >&2

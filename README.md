@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | **总览与安全阀** | 实时展示监听服务器、父频道、Thread 与启用 Webhook 数量 | 默认启用 `Dry-run` 拦截所有出站请求；通过顶栏账户徽章五连击唤出分段式安全档位滑块 |
 | **志愿者加密路由** | 支持 `.xlsx` 批量导入与单条录入志愿者 `UserID → 负责管理者` 映射 | 落盘采用 `AES-256-GCM` 加密载荷 + `HMAC-SHA256` 盲索引，数据库不留明文名单 |
-| **冲突拦截与裁决** | 同一 `UserID` 同时存在于多位管理者名单时，涉及的管理者、其上级中层与 BOSS 均可见；跨中层冲突仅 BOSS 最终裁决 | 命中冲突的消息自动**暂停 Make 转发**、本地保留并打上黄色 `⚠️` 警告气泡，等待上级确认归属 |
+| **冲突拦截与裁决** | 同一 `UserID` 同时存在于多位管理者名单时，涉及的管理者、其上级中层与 BOSS 均可见；跨中层冲突仅 BOSS 最终裁决 | 命中冲突的消息自动**暂停 Make 转发**，在本地标记为待处理，等待上级确认归属 |
 | **消息历史归档** | 按服务器与父频道 / Thread 分页查阅本地归档消息、回执状态与附件 | 仅归档启用后实际接收的消息，不回查 Discord 历史 API；支持关键词即时检索 |
 | **多目标 Webhook** | 配置任意数量的 HTTPS Make Webhook 目标并支持独立启停 | 提交后永久掩码化展示，完整 URL 仅保存在服务端受控配置中，不写入前端或日志 |
 | **账户与审计体系** | 四层组织（BOSS `boss` → 中层 `middle` → 管理者 `manager` → 志愿者；`root` 隐藏灾备）+ 独立操作审计页 | 登录全程采用 `PBKDF2 + HMAC` 挑战-应答零明文传输，保留最近 5 次密码轮换防重用记录 |
@@ -54,7 +54,7 @@ flowchart LR
 
     subgraph Decision["志愿者路由判定"]
         UNIQ["唯一归属 / 无冲突"]
-        CONF["⚠️ 跨管理者名单冲突<br/>暂停转发 · 标记待确认"]
+        CONF["跨管理者名单冲突<br/>暂停转发 · 标记待确认"]
     end
 
     MAKE["Make.com Webhooks<br/>(HTTPS 目标组)"]
@@ -81,24 +81,32 @@ flowchart LR
 - **操作系统**：macOS / Ubuntu 22.04+ / Debian 12+
 - **运行环境**：Node.js **22.5+**（推荐使用 Node.js 24 LTS 或更高版本，内置 `node:sqlite`）
 
-> **发布包与源码的区别**：GitHub Release 发布包只面向服务器部署，**不包含 `start-panel.sh`**，请解压后使用包内的 `deploy.sh` 部署（见部署文档）。下方的本地启动说明仅适用于克隆本仓库得到的源码。
+### 2. 服务器部署与升级
 
-### 2. 安装依赖与本地启动（仅克隆源码）
+从 GitHub Releases 下载工作流生成的 `Discord-Panel-*.zip` 或 `Discord-Panel-*.tar.gz`，对照同一版本的 `SHA256SUMS.txt` 校验后解压。两个包都在根目录提供 `deploy.sh`、`upgrade.sh` 和 `uninstall.sh`。GitHub 自动生成的 Source code 下载项保留仓库源码，未经过英文转换。
+
+- **新服务器**按[部署说明](./docs/DEPLOY.md)使用 `deploy.sh`。
+- **已有 systemd 安装**先备份，再从解压目录运行 `sudo bash upgrade.sh --source . --dry-run`。核对计划后去掉 `--dry-run` 执行升级。当前脚本只接受 `VERSION=1.3.2`。
+- **默认只替换面板代码**，升级期间面板和 Bot 都会短暂停机。只有显式加上 `--update-bot` 才会替换独立 Bot 的代码及本地补丁。详见[升级与回滚](./docs/UPGRADE.md)。
+
+发布包不含 `start-panel.sh`、测试或文档目录。以下本地启动步骤适用于克隆的仓库。
+
+### 3. 安装依赖与本地启动（仅克隆源码）
 
 ```bash
 # 1. 安装应用依赖（discord.js 与 exceljs）
 npm install
 
 # 2. 本机回环模式启动（默认监听 http://127.0.0.1:3000）
-./start-panel.sh
+bash start-panel.sh
 
 # 3. 局域网双栈模式启动（支持手机 / 平板通过局域网 IP 访问）
-./start-panel.sh --lan
+bash start-panel.sh --lan
 ```
 
 首次启动并打开浏览器访问 `http://127.0.0.1:3000/setup.html` 时，系统会自动引导完成 **SQLite 数据库路径校验** 与 **首个 BOSS 账号初始化**。
 
-### 3. 常用环境变量
+### 4. 常用环境变量
 
 | 变量名 | 默认值（`start-panel.sh`） | 说明 |
 | :--- | :--- | :--- |
@@ -114,7 +122,7 @@ npm install
 - **工程化清晰布局**：融合深靛紫渐变品牌侧栏、1Panel 风格高信噪比卡片与 Google Material Design 3 自适应导航抽屉（宽屏折叠 Rail / 中屏 Drawer / 手机端原生感底部 Tab 栏与 Bottom Sheet 弹窗）。
 - **丝滑主题切换**：默认跟随系统 `prefers-color-scheme` 自动切换深色/浅色模式；点击左上角 Discord 徽标即可触发无阻塞三段式天鹅绒表面过渡与图标回弹旋转。
 - **Windows 10 20H2+ 亚克力堆叠通知**：独立视口悬浮层，支持多条通知并发堆叠、各自独立倒计时、悬停暂停与移动端上滑手势关闭。
-- **完整中英双语（`简体中文` / `English`）**：基于 DOM `MutationObserver` 与上下文语法引擎，实时翻译静态界面、动态单复数计数、悬浮警告气泡与导出的 `.xlsx` 模板表头。
+- **仓库源码支持简体中文和英文**。发布包的界面、系统提示和导出模板使用英文，仍可识别中文 Excel 表头。
 
 ---
 
@@ -125,6 +133,7 @@ npm install
 ├── server.js / bot-index.js                 # 面板与 Bot 入口
 ├── start-panel.sh                           # 本地与局域网隔离环境一键启动脚本（仅仓库源码，发布包不含）
 ├── deploy.sh / uninstall.sh                 # Ubuntu systemd + Nginx 部署与卸载脚本
+├── upgrade.sh                               # 已有 systemd 安装的升级脚本，默认保留独立 Bot 代码
 ├── package.json / package-lock.json         # Node 依赖与脚本
 ├── bot/                                     # Discord 消息解析、回执、冲突拦截与 Make 转发
 ├── lib/                                     # 加密、会话、SQLite 存储与志愿者路由核心库
@@ -143,7 +152,7 @@ npm install
 
 1. [**百科首页与全局导览（Home）**](./docs/wiki/Home.md) —— 页面路由清单、核心概念速查与目录指引
 2. [**系统架构与双库存储模型**](./docs/wiki/Architecture-and-Dataflow.md) —— 双进程协作机制、SQLite 表结构与严格 CSP 渲染管线
-3. [**志愿者加密路由与冲突裁决指南**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) —— `.xlsx` 导入规范、盲索引加密存储、跨管理者可见性与黄色 `⚠️` 裁决闭环
+3. [**志愿者加密路由与冲突裁决指南**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) —— `.xlsx` 导入规范、盲索引加密存储、跨管理者可见性与冲突处理流程
 4. [**安全架构、零明文认证与权限矩阵**](./docs/wiki/Security-and-Access-Control.md) —— PBKDF2 挑战-应答、一次性 `root` 灾备信封与四层账号权限边界
 5. [**部署、局域网调试与生产运维手册**](./docs/wiki/Deployment-and-Operations.md) —— 局域网访问、Ubuntu + Nginx + systemd 生产上线、数据备份与排障
 

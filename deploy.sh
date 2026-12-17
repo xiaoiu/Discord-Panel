@@ -88,9 +88,9 @@ cp "$APP_SRC/package-lock.json" "$BOT_ROOT/package-lock.json"
 cp "$APP_SRC/history-schema.js" "$BOT_ROOT/history-schema.js"
 rm -rf "$BOT_ROOT/bot" "$BOT_ROOT/lib"
 cp -a "$APP_SRC/bot" "$BOT_ROOT/bot"
-# SEC-01: the bot requires lib/paths.js and lib/routing-core.js (no exceljs needed)
+# Copy only the shared modules used by the standalone Bot.
 mkdir -p "$BOT_ROOT/lib"
-cp "$APP_SRC/lib/paths.js" "$APP_SRC/lib/routing-core.js" "$BOT_ROOT/lib/"
+cp "$APP_SRC/lib/paths.js" "$APP_SRC/lib/idle-policy.js" "$APP_SRC/lib/routing-core.js" "$APP_SRC/lib/member-directory.js" "$BOT_ROOT/lib/"
 
 run_npm_ci() {
   local dir="$1"

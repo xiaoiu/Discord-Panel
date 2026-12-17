@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | **Overview & Safety Mode** | Displays monitored servers, parent channels, threads, and enabled webhook counts in real time | Enables `Dry-run` by default to block all outbound requests; clicking the top-bar account badge 5 times reveals the segmented Safety Mode slider |
 | **Volunteer Routing** | Supports `.xlsx` batch imports and single-entry creation of volunteer `UserID -> Manager` mappings | Persisted with `AES-256-GCM` encrypted payloads + `HMAC-SHA256` blind indexes, leaving no plaintext rosters in the database |
-| **Conflict Interception & Resolution** | When the same `UserID` appears on multiple managers' rosters, involved managers, their supervising middles, and BOSS can view it; cross-middle conflicts can only be resolved by BOSS | Matching messages automatically **pause Make forwarding**, are retained locally with a yellow `⚠️` warning badge, and await supervisor ownership confirmation |
+| **Conflict Interception & Resolution** | When the same `UserID` appears on multiple managers' rosters, involved managers, their supervising middles, and BOSS can view it; cross-middle conflicts can only be resolved by BOSS | Matching messages automatically **pause Make forwarding**, are retained locally as pending, and await supervisor ownership confirmation |
 | **Message History** | Paginated browsing of locally archived messages, receipt statuses, and attachments by server and parent channel / thread | Archives only messages actually received after enabling without backfilling the Discord history API; supports instant keyword filtering |
 | **Multi-Target Webhooks** | Configure any number of HTTPS Make webhook targets with independent enable/disable toggles | Permanently masked in the UI after submission; full URLs stay in server-side controlled configuration and never appear in frontend code or logs |
 | **Accounts & Audit** | Four-tier hierarchy (BOSS `boss` -> Middle `middle` -> Manager `manager` -> Volunteer; hidden `root` disaster recovery) + dedicated Audit Log page | Authentication uses `PBKDF2 + HMAC` challenge-response with zero plaintext password transmission and tracks the last 5 passwords to prevent reuse |
@@ -54,7 +54,7 @@ flowchart LR
 
     subgraph Decision["Volunteer Routing Decision"]
         UNIQ["Unique Ownership / No Conflict"]
-        CONF["⚠️ Cross-Manager Roster Conflict<br/>Pause Forwarding · Mark Pending"]
+        CONF["Cross-Manager Roster Conflict<br/>Pause Forwarding · Mark Pending"]
     end
 
     MAKE["Make.com Webhooks<br/>(HTTPS Target Group)"]
@@ -81,24 +81,32 @@ flowchart LR
 - **Operating System**: macOS / Ubuntu 22.04+ / Debian 12+
 - **Runtime**: Node.js **22.5+** (Node.js 24 LTS or newer recommended, with built-in `node:sqlite`)
 
-> **Release Archive vs. Source Repository**: GitHub Release archives are intended strictly for server deployment and **do not include `start-panel.sh`**. After extracting a release archive, use the bundled `deploy.sh` script (see the deployment documentation). The local startup instructions below apply only to source code cloned from this repository.
+### 2. Server installation and upgrades
 
-### 2. Install Dependencies & Start Locally (Cloned Source Only)
+Download the workflow-built `Discord-Panel-*.zip` or `Discord-Panel-*.tar.gz` asset from GitHub Releases. Verify it against the matching `SHA256SUMS.txt` before extracting it. Both archives include `deploy.sh`, `upgrade.sh` and `uninstall.sh` at the package root. GitHub's automatic Source code downloads retain the bilingual source.
+
+- **New server** — Use `deploy.sh` as described in the [deployment guide](https://github.com/xiaoiu/Discord-Panel/blob/main/docs/DEPLOY.md).
+- **Existing systemd installation** — Back up your installation. From the extracted directory, run `sudo bash upgrade.sh --source . --dry-run`. Review the plan, then repeat without `--dry-run` to apply it. The current updater accepts only `VERSION=1.3.2`.
+- **Bot updates** — Both services stop briefly during the upgrade. The default preserves the standalone Bot code. Add `--update-bot` only if you intend to replace it, including local patches. See the [upgrade and recovery guide](https://github.com/xiaoiu/Discord-Panel/blob/main/docs/UPGRADE.md).
+
+Release archives omit `start-panel.sh`, tests and the documentation directory. The following local instructions apply to a cloned repository.
+
+### 3. Install Dependencies & Start Locally (Cloned Source Only)
 
 ```bash
 # 1. Install application dependencies (discord.js and exceljs)
 npm install
 
 # 2. Start in loopback mode (listens on http://127.0.0.1:3000 by default)
-./start-panel.sh
+bash start-panel.sh
 
 # 3. Start in LAN dual-stack mode (accessible via LAN IP from phones / tablets)
-./start-panel.sh --lan
+bash start-panel.sh --lan
 ```
 
 When starting for the first time and visiting `http://127.0.0.1:3000/setup.html` in a browser, the Setup Wizard guides you through **SQLite database path verification** and **initial BOSS account creation**.
 
-### 3. Common Environment Variables
+### 4. Common Environment Variables
 
 | Variable | Default (`start-panel.sh`) | Description |
 | :--- | :--- | :--- |
@@ -114,7 +122,7 @@ When starting for the first time and visiting `http://127.0.0.1:3000/setup.html`
 - **Engineering-First Layout**: Combines a deep indigo-purple gradient brand sidebar, 1Panel-style high signal-to-noise cards, and a Google Material Design 3 adaptive navigation drawer (collapsible Rail on wide screens / Drawer on medium screens / native-feeling bottom tab bar and Bottom Sheet dialogs on mobile).
 - **Smooth Theme Switching**: Follows `prefers-color-scheme` automatically by default for dark/light modes; clicking the top-left Discord icon triggers a non-blocking three-stage velvet surface transition with a spring-bounce icon rotation.
 - **Windows 10 20H2+ Acrylic Stacked Notifications**: Independent viewport overlay supporting concurrent notification stacking, per-toast countdown timers, pause-on-hover, and swipe-up dismissal on mobile.
-- **Full Bilingual Support (Simplified Chinese / English)**: Powered by a DOM `MutationObserver` and context-aware grammar engine that dynamically translates static UI copy, pluralized counts, floating warning bubbles, and exported `.xlsx` template headers in real time.
+- **Language support** — The source checkout supports English and Simplified Chinese. Release archives use English for the interface, system messages and exported templates. Imports still recognize Chinese Excel headers.
 
 ---
 
@@ -125,6 +133,7 @@ When starting for the first time and visiting `http://127.0.0.1:3000/setup.html`
 ├── server.js / bot-index.js                 # Panel and Bot entrypoints
 ├── start-panel.sh                           # One-command local/LAN isolated startup script (source repo only; excluded from release archives)
 ├── deploy.sh / uninstall.sh                 # Ubuntu systemd + Nginx deployment and uninstallation scripts
+├── upgrade.sh                               # Upgrade an existing systemd installation, preserving the standalone Bot code by default
 ├── package.json / package-lock.json         # Node dependencies and scripts
 ├── bot/                                     # Discord message parsing, receipts, conflict interception, and Make forwarding
 ├── lib/                                     # Encryption, sessions, SQLite storage, and core volunteer routing library
@@ -143,7 +152,7 @@ For deeper coverage of internal architecture, conflict resolution workflows, and
 
 1. [**Wiki Home & Global Guide**](./docs/wiki/Home.md) — Page route inventory, core concept reference, and directory guide
 2. [**System Architecture & Dual-Database Storage Model**](./docs/wiki/Architecture-and-Dataflow.md) — Dual-process coordination, SQLite schemas, and strict CSP rendering pipeline
-3. [**Encrypted Volunteer Routing & Conflict Resolution Guide**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) — `.xlsx` import specification, blind-index encrypted storage, cross-manager visibility, and the yellow `⚠️` resolution loop
+3. [**Encrypted Volunteer Routing & Conflict Resolution Guide**](./docs/wiki/Volunteer-Routing-and-Conflicts.md) — `.xlsx` import specification, blind-index encrypted storage, cross-manager visibility, and the conflict resolution process
 4. [**Security Architecture, Zero-Plaintext Auth & Access Matrix**](./docs/wiki/Security-and-Access-Control.md) — PBKDF2 challenge-response, one-time `root` recovery envelope, and four-tier account permission boundaries
 5. [**Deployment, LAN Debugging & Production Operations Manual**](./docs/wiki/Deployment-and-Operations.md) — LAN access, Ubuntu + Nginx + systemd production rollout, data backups, and troubleshooting
 

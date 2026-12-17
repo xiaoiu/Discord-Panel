@@ -2,16 +2,17 @@
 # Safe updater for the Discord-Panel-1.3.2 source-update package.
 #
 # Usage:
-#   sudo bash upgrade-1.3.2-compatible.sh --source /path/to/Discord-Panel-1.3.2-20261211.zip --dry-run
-#   sudo bash upgrade-1.3.2-compatible.sh --source /path/to/Discord-Panel-1.3.2-20261211.zip
-#   sudo bash upgrade-1.3.2-compatible.sh --source /path/to/application --update-bot
+#   Extract the release first and run from its root directory:
+#   sudo bash upgrade.sh --source . --dry-run
+#   sudo bash upgrade.sh --source .
+#   sudo bash upgrade.sh --source . --update-bot
 #
 # By default, only the panel is updated. The independently deployed Bot is kept
 # intact because this source package does not contain the receipt-language fix.
 # --update-bot is an explicit opt-in and replaces the Bot with this package's
 # Bot sources (including its required lib/ helpers); review the language change
 # before using it. Existing service units, environment files, Nginx config and
-# runtime state are never rewritten. Every run creates a preupgrade-* snapshot.
+# runtime state are never rewritten. Actual upgrades create a preupgrade-* snapshot.
 set -Eeuo pipefail
 umask 077
 
@@ -45,8 +46,8 @@ usage() {
 Discord Panel 1.3.2 safe source-package updater
 
 Options:
-  --source PATH       1.3.2 ZIP file, package directory, or application/ directory
-  --update-bot        Also replace the Bot with the ZIP's Bot sources
+  --source PATH       Extracted 1.3.2 directory or legacy ZIP with application/
+  --update-bot        Also replace the Bot with the package's Bot sources
   --dry-run           Show intended actions without stopping or changing services
   --yes, -y           Skip the final confirmation prompt
   -h, --help          Show this help
@@ -119,7 +120,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$EUID" -ne 0 ]]; then
-  die 'Run as root: sudo bash upgrade-1.3.2-compatible.sh --source <ZIP-or-application-dir>'
+  die 'Run as root: sudo bash upgrade.sh --source <extracted-directory>'
 fi
 for command_name in tar rsync curl systemctl npm node python3 realpath; do
   command -v "$command_name" >/dev/null 2>&1 || die "Required command not found: $command_name (install it before upgrading)"
@@ -132,7 +133,7 @@ if [[ -z "$SOURCE_ARG" ]]; then
   elif [[ -f "$HERE/VERSION" && -f "$HERE/server.js" ]]; then
     SOURCE_ARG="$HERE"
   else
-    die 'Provide --source with the uploaded ZIP or its extracted application/ directory.'
+    die 'Provide --source with the extracted release directory or a legacy ZIP.'
   fi
 fi
 
@@ -151,7 +152,7 @@ archive, target = sys.argv[1:]
 with ZipFile(archive) as z:
     candidates = [n for n in z.namelist() if n.endswith('/application/VERSION')]
     if len(candidates) != 1:
-        raise SystemExit('Expected exactly one application/VERSION in the ZIP')
+        raise SystemExit('For current releases, extract the archive first and use --source with the extracted directory. Legacy ZIPs require exactly one application/VERSION.')
     package_prefix = candidates[0][:-len('application/VERSION')]
     package_prefix = package_prefix.rsplit('application/', 1)[0]
     for info in z.infolist():
@@ -198,8 +199,16 @@ SRC_DIR="$(cd "$SRC_DIR" && pwd)"
 [[ "$(sed -n 's/^VERSION=//p' "$SRC_DIR/VERSION" | head -1)" == '1.3.2' ]] \
   || die 'This updater only accepts VERSION=1.3.2.'
 if [[ "$UPDATE_BOT" -eq 1 ]]; then
-  for f in bot-index.js history-schema.js bot/config.js bot/history-store.js lib/paths.js lib/routing-core.js; do
-    [[ -f "$SRC_DIR/$f" ]] || die "Bot update source is incomplete; missing $f"
+  BOT_HELPERS=("$SRC_DIR/lib/paths.js" "$SRC_DIR/lib/routing-core.js")
+  # Legacy 1.3.2 packages predate member sync and the idle policy.
+  if [[ -f "$SRC_DIR/bot/member-sync.js" ]]; then
+    BOT_HELPERS+=("$SRC_DIR/lib/member-directory.js")
+  fi
+  if grep -q 'idle-policy' "$SRC_DIR/lib/paths.js"; then
+    BOT_HELPERS+=("$SRC_DIR/lib/idle-policy.js")
+  fi
+  for f in "$SRC_DIR/bot-index.js" "$SRC_DIR/history-schema.js" "$SRC_DIR/bot/config.js" "$SRC_DIR/bot/history-store.js" "${BOT_HELPERS[@]}"; do
+    [[ -f "$f" ]] || die "Bot update source is incomplete; missing $f"
   done
 fi
 
@@ -394,7 +403,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     run rm -rf -- "$BOT_ROOT/bot" "$BOT_ROOT/lib"
     run cp -a "$SRC_DIR/bot" "$BOT_ROOT/bot"
     run mkdir -p "$BOT_ROOT/lib"
-    run cp -a "$SRC_DIR/lib/paths.js" "$SRC_DIR/lib/routing-core.js" "$BOT_ROOT/lib/"
+    run cp -a "${BOT_HELPERS[@]}" "$BOT_ROOT/lib/"
     run env PATH="$(dirname "$BOT_NODE_BIN"):$PATH" npm ci --omit=dev --ignore-scripts --no-audit --no-fund
   fi
   run systemctl start "$PANEL_UNIT"
@@ -460,7 +469,7 @@ if [[ "$UPDATE_BOT" -eq 1 ]]; then
   rm -rf -- "$BOT_ROOT/bot" "$BOT_ROOT/lib"
   cp -a "$SRC_DIR/bot" "$BOT_ROOT/bot"
   mkdir -p "$BOT_ROOT/lib"
-  cp -a "$SRC_DIR/lib/paths.js" "$SRC_DIR/lib/routing-core.js" "$BOT_ROOT/lib/"
+  cp -a "${BOT_HELPERS[@]}" "$BOT_ROOT/lib/"
   chown -R "root:$BOT_GROUP" "$BOT_ROOT"
   chmod -R g+rX,g-w,o-rwx "$BOT_ROOT"
   (
