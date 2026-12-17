@@ -99,9 +99,13 @@ jobs:
           rm -rf dist
           mkdir -p "$STAGE_ROOT" "$RELEASE_DIR"
 
-          # 严格白名单：包含应用源码、运行/部署脚本、依赖清单、根目录 README.md 和 LICENSE
+          # 严格白名单：包含应用源码、运行/部署脚本、依赖清单、英文根目录 README_en.md（映射为 README.md）和 LICENSE
+          if ! test -s "README_en.md"; then
+            echo "Error: required English README missing or empty: README_en.md" >&2
+            exit 1
+          fi
+
           ALLOWLIST_FILES=(
-            "README.md"
             "LICENSE"
             "VERSION"
             "package.json"
@@ -121,6 +125,8 @@ jobs:
             "public"
             "tools"
           )
+
+          cp -p "README_en.md" "${STAGE_ROOT}/README.md"
 
           for file in "${ALLOWLIST_FILES[@]}"; do
             if [ ! -f "$file" ]; then
@@ -150,6 +156,9 @@ jobs:
             -name '*.log' \
           \) -delete
 
+          # 执行全英文 Release 构建转换（注释剥离、英文文案替换、i18n 精简及自检）
+          node scripts/build-english-release.js "${STAGE_ROOT}" --repo-root "$(pwd)"
+
       - name: Verify release package boundaries
         shell: bash
         env:
@@ -158,8 +167,12 @@ jobs:
           set -euo pipefail
           STAGE_ROOT="dist/stage/${PACKAGE_BASENAME}"
 
-          # 必须存在根目录 README.md、LICENSE 和核心入口文件
-          test -f "${STAGE_ROOT}/README.md"
+          # 必须存在根目录 README.md（与 README_en.md 一致）、LICENSE 和核心入口文件
+          test -s "${STAGE_ROOT}/README.md"
+          if ! cmp -s "README_en.md" "${STAGE_ROOT}/README.md"; then
+            echo "Error: packaged README.md differs from repository README_en.md" >&2
+            exit 1
+          fi
           test -f "${STAGE_ROOT}/server.js"
           test -f "${STAGE_ROOT}/bot-index.js"
           test -f "${STAGE_ROOT}/package.json"
@@ -177,6 +190,8 @@ jobs:
             ".venv"
             "docs"
             "tests"
+            "scripts"
+            "README_en.md"
             "node_modules"
             "start-panel.sh"
           )
@@ -198,6 +213,9 @@ jobs:
           echo "=== Packaged files ==="
           (cd "$STAGE_ROOT" && find . -type f | LC_ALL=C sort)
 
+          # 执行全量 CJK 零命中扫描、语法检查与运行态冒烟测试门禁
+          NODE_PATH="$(pwd)/node_modules" node scripts/verify-release-clean.js "${STAGE_ROOT}" --repo-root "$(pwd)" --require-smoke
+
       - name: Create release archives and SHA256 checksums
         shell: bash
         env:
@@ -215,13 +233,17 @@ jobs:
             cat SHA256SUMS.txt
           )
 
-      - name: Verify LICENSE is present in release archives
+      - name: Verify LICENSE and English README in release archives
         shell: bash
         env:
           PACKAGE_BASENAME: ${{ steps.meta.outputs.package_basename }}
         run: |
           set -euo pipefail
           LICENSE_PATH="${PACKAGE_BASENAME}/LICENSE"
+          README_PATH="${PACKAGE_BASENAME}/README.md"
+          README_EN_PATH="${PACKAGE_BASENAME}/README_en.md"
+          SCRIPTS_PREFIX="${PACKAGE_BASENAME}/scripts/"
+          SCRIPTS_DIR="${PACKAGE_BASENAME}/scripts"
           TAR_ARCHIVE="dist/release/${PACKAGE_BASENAME}.tar.gz"
           ZIP_ARCHIVE="dist/release/${PACKAGE_BASENAME}.zip"
 
@@ -231,6 +253,33 @@ jobs:
           fi
           if ! unzip -Z1 "$ZIP_ARCHIVE" | grep -Fx "$LICENSE_PATH" > /dev/null; then
             echo "Error: LICENSE not found in $ZIP_ARCHIVE" >&2
+            exit 1
+          fi
+
+          if ! tar -tzf "$TAR_ARCHIVE" | grep -Fx "$README_PATH" > /dev/null; then
+            echo "Error: README.md not found in $TAR_ARCHIVE" >&2
+            exit 1
+          fi
+          if ! unzip -Z1 "$ZIP_ARCHIVE" | grep -Fx "$README_PATH" > /dev/null; then
+            echo "Error: README.md not found in $ZIP_ARCHIVE" >&2
+            exit 1
+          fi
+
+          if tar -tzf "$TAR_ARCHIVE" | grep -Fx "$README_EN_PATH" > /dev/null; then
+            echo "Error: forbidden README_en.md found in $TAR_ARCHIVE" >&2
+            exit 1
+          fi
+          if unzip -Z1 "$ZIP_ARCHIVE" | grep -Fx "$README_EN_PATH" > /dev/null; then
+            echo "Error: forbidden README_en.md found in $ZIP_ARCHIVE" >&2
+            exit 1
+          fi
+
+          if tar -tzf "$TAR_ARCHIVE" | grep -F "$SCRIPTS_PREFIX" > /dev/null || tar -tzf "$TAR_ARCHIVE" | grep -Fx "$SCRIPTS_DIR" > /dev/null; then
+            echo "Error: forbidden scripts/ directory found in $TAR_ARCHIVE" >&2
+            exit 1
+          fi
+          if unzip -Z1 "$ZIP_ARCHIVE" | grep -F "$SCRIPTS_PREFIX" > /dev/null || unzip -Z1 "$ZIP_ARCHIVE" | grep -Fx "$SCRIPTS_DIR" > /dev/null; then
+            echo "Error: forbidden scripts/ directory found in $ZIP_ARCHIVE" >&2
             exit 1
           fi
 

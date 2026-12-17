@@ -4284,6 +4284,10 @@ body.roster-expanded .routing-list { max-height: none; min-height: 110px; }
   }
 }
 
+#login-username {
+  ime-mode: disabled;
+}
+
 /* Lock switch geometry against any input/card overrides across all viewports */
 .toggle input[type="checkbox"] {
   width: 36px;
