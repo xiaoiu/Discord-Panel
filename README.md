@@ -3,7 +3,7 @@
 
 # Discord Volunteer Console
 
-**面向志愿者协作团队的 Discord 消息归档、加密路由与 Make 出站控制面板**
+**专为Pragat Foundation定制的协作团队的 Discord Bot 出站控制面板**
 
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B%20%7C%20node%3Asqlite-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#快速开始)
 [![Security](https://img.shields.io/badge/Crypto-AES--256--GCM%20%2B%20P--256%20ECDH-5865F2?style=flat-square&logo=LetsEncrypt&logoColor=white)](./docs/wiki/Security-and-Access-Control.md)
