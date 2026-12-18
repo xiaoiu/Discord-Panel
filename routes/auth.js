@@ -88,6 +88,7 @@ async function routeAuth(method, pathname, req, res) {
           isInitialAdmin: session.isInitialAdmin,
         },
         csrf: session.csrf,
+        panelSettings: { idleLogoutMinutes: require('../lib/store').getIdleLogoutMinutesSync() },
       }, {
         'Set-Cookie': buildSessionCookie(id, maxAge, req),
       });
@@ -120,6 +121,7 @@ async function routeAuth(method, pathname, req, res) {
         isInitialAdmin: session.isInitialAdmin,
       },
       csrf: session.csrf,
+      panelSettings: { idleLogoutMinutes: require('../lib/store').getIdleLogoutMinutesSync() },
     }, {
       'Set-Cookie': buildSessionCookie(id, maxAge, req),
     });
@@ -134,11 +136,13 @@ async function routeAuth(method, pathname, req, res) {
   if (method === 'POST' && pathname === '/api/session/activity') {
     checkCsrf(req, session);
     const body = await readBody(req, 4 * 1024).catch(() => ({}));
-    const { sanitizeReturnTo, IDLE_CLEAR_MS } = require('../lib/idle-policy');
+    const { sanitizeReturnTo, idleThresholds } = require('../lib/idle-policy');
+    const { getIdleLogoutMinutesSync } = require('../lib/store');
+    const idleLogoutMinutes = getIdleLogoutMinutesSync();
     const page = sanitizeReturnTo(body.page);
     if (page) session.lastPage = page;
-    return json(res, 200, { ok: true }, {
-      'Set-Cookie': buildSessionCookie(parseCookies(req).panel_session, Math.floor(IDLE_CLEAR_MS / 1000), req),
+    return json(res, 200, { ok: true, panelSettings: { idleLogoutMinutes } }, {
+      'Set-Cookie': buildSessionCookie(parseCookies(req).panel_session, Math.floor(idleThresholds(idleLogoutMinutes).clearMs / 1000), req),
     });
   }
 
@@ -157,6 +161,7 @@ async function routeAuth(method, pathname, req, res) {
         isInitialAdmin: session.isInitialAdmin,
       },
       csrf: session.csrf,
+      panelSettings: { idleLogoutMinutes: require('../lib/store').getIdleLogoutMinutesSync() },
     });
   }
 

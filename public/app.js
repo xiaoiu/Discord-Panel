@@ -187,7 +187,7 @@ function updateTlsStatus() {
   if (footer) footer.textContent = secure ? 'HTTPS 加密连接' : 'HTTP 明文连接 · 请避免在不可信网络登录';
 }
 updateTlsStatus();
-const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', accounts: '账户列表', collaboration: '账户管理', audit: '操作记录' };
+const pageNames = { overview: '总览', history: '消息历史', configuration: '服务器与频道', webhooks: 'Make Webhook', routing: '志愿者路由', accounts: '账户列表', collaboration: '设置', audit: '操作记录' };
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -381,6 +381,7 @@ function showApp() {
     loadUsers();
   }
   if (page === 'collaboration') {
+    syncIdleTimeoutCard();
     loadPasswordHistory();
     if (isAccountManager) loadUsers();
     if ((currentUser.isInitialBoss || currentUser.isInitialAdmin) && currentUser.role === 'boss') checkRootBootstrapStatus();
@@ -393,10 +394,21 @@ function showApp() {
   }
 }
 
-// Idle policy: >10 min without interaction logs out but remembers the page;
-// >30 min clears the remembered page too (re-login lands on home).
-const IDLE_LOGOUT_MS = 10 * 60 * 1000;
-const IDLE_CLEAR_MS = 30 * 60 * 1000;
+// Idle policy: idle longer than the configured threshold (default 50 min,
+// Founder-adjustable in Settings) logs out but remembers the page; idle
+// longer than 3x the threshold clears the remembered page too.
+let idleLogoutMinutes = 50;
+let IDLE_LOGOUT_MS = idleLogoutMinutes * 60 * 1000;
+let IDLE_CLEAR_MS = IDLE_LOGOUT_MS * 3;
+function applyPanelSettings(settings) {
+  const minutes = Number(settings?.idleLogoutMinutes);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) return;
+  idleLogoutMinutes = minutes;
+  IDLE_LOGOUT_MS = minutes * 60 * 1000;
+  IDLE_CLEAR_MS = IDLE_LOGOUT_MS * 3;
+  const input = $('#idle-timeout-minutes');
+  if (input && document.activeElement !== input) input.value = String(minutes);
+}
 const RETURNABLE_PAGES = new Set(Object.values(PAGE_ROUTES).concat(['/index.html']));
 let lastInteractionAt = Date.now();
 let lastActivityPingAt = 0;
@@ -439,7 +451,7 @@ function handleIdleLogout(cleared, message) {
   showLogin();
   showLoginNotice(message || (cleared
     ? '长时间未操作，登录会话已清除，请重新登录'
-    : '超过 10 分钟未操作，已自动退出登录，重新登录后回到刚才的页面'));
+    : `超过 ${idleLogoutMinutes} 分钟未操作，已自动退出登录，重新登录后回到刚才的页面`));
 }
 function noteInteraction() {
   lastInteractionAt = Date.now();
@@ -452,7 +464,9 @@ function noteInteraction() {
     credentials: 'same-origin',
     cache: 'no-store',
     body: JSON.stringify({ page: window.location.pathname }),
-  }).catch(() => { /* next API call surfaces expiry */ });
+  }).then((r) => r.json().catch(() => ({})))
+    .then((data) => applyPanelSettings(data.panelSettings))
+    .catch(() => { /* next API call surfaces expiry */ });
 }
 ['pointerdown', 'keydown', 'click', 'touchstart'].forEach((name) => {
   window.addEventListener(name, noteInteraction, { passive: true });
@@ -488,9 +502,10 @@ async function restoreSession() {
     const data = await api('/api/me');
     currentUser = data.user;
     csrfToken = data.csrf;
+    applyPanelSettings(data.panelSettings);
     showApp();
   } catch {
-    // Unauthenticated deep link: remember the page like the 10-minute tier.
+    // Unauthenticated deep link: remember the page like the idle-logout tier.
     if (!currentUser) rememberReturnTo(window.location.pathname, Date.now());
     showLogin();
   }
@@ -575,6 +590,7 @@ $('#login-form')?.addEventListener('submit', async (event) => {
     );
     currentUser = data.user;
     csrfToken = data.csrf;
+    applyPanelSettings(data.panelSettings);
     lastInteractionAt = Date.now();
     $('#login-password').value = '';
     const returnTo = takeReturnTo();
@@ -1681,6 +1697,31 @@ $('#add-user-form')?.addEventListener('submit', async (event) => {
     await loadUsers();
     showToast('账户已创建。请通过安全渠道告知临时密码，并提醒用户首次登录后修改。', { title: TOAST_SOURCE.accounts, type: 'success' });
   } catch (e) { showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
+});
+function isFounderUser() { return ['root', 'founder', 'boss'].includes(currentUser?.role); }
+function syncIdleTimeoutCard() {
+  const card = $('#idle-timeout-card');
+  if (card) card.hidden = !isFounderUser();
+  const input = $('#idle-timeout-minutes');
+  if (input) input.value = String(idleLogoutMinutes);
+}
+$('#idle-timeout-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#idle-timeout-minutes');
+  const minutes = Number(input?.value);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) {
+    showToast('会话空闲时长须为 5–1440 分钟的整数', { type: 'error' });
+    return;
+  }
+  try {
+    const result = await api('/api/session/idle-timeout', {
+      method: 'POST',
+      body: JSON.stringify({ idleLogoutMinutes: minutes }),
+    });
+    applyPanelSettings(result.panelSettings);
+    lastInteractionAt = Date.now();
+    showToast(result.changed ? '会话空闲时长已更新。' : '会话空闲时长未发生变化。');
+  } catch (error) { showToast(error.message, { type: 'error' }); }
 });
 $('#password-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();

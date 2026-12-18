@@ -1,8 +1,8 @@
-<!-- @view {"page": "collaboration", "title": "账户管理 · Discord 志愿者控制台"} -->
+<!-- @view {"page": "collaboration", "title": "设置 · Discord 志愿者控制台"} -->
 <section class="view active" id="view-collaboration">
         <div class="section-intro">
           <div>
-            <h2>账户管理</h2>
+            <h2>设置</h2>
             <p class="muted">日常账号分为 Founder、Manager 与 Operator；志愿者不使用面板账号</p>
           </div>
         </div>
@@ -81,6 +81,19 @@
             <button id="root-bootstrap-open" class="button secondary">验证并查看</button>
           </div>
           <p class="muted">加密存放在 accounts.sqlite（AES-256-GCM + P-256 ECDH）；需初始 Founder 密码与服务器密钥同时正确才能解密，领取后立即清除</p>
+        </article>
+
+        <article id="idle-timeout-card" class="panel-card" hidden>
+          <div class="card-heading">
+            <div>
+              <h3>会话空闲时长</h3>
+            </div>
+          </div>
+          <p class="muted card-lead">超过该时长未操作将自动退出登录并保留当前页面；超过 3 倍时长将清除会话与保留页面。仅 Founder 可修改，保存后立即生效。</p>
+          <form id="idle-timeout-form" class="form-grid compact">
+            <label>空闲退出时长（分钟）<input id="idle-timeout-minutes" type="number" min="5" max="1440" step="1" value="50" required><span class="field-hint">5–1440 分钟，默认 50 分钟</span></label>
+            <div class="form-actions"><button class="button primary" type="submit">保存会话设置</button></div>
+          </form>
         </article>
 
         <article class="panel-card subpage-entry-card">

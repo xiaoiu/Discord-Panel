@@ -8,7 +8,14 @@ const {
   writeConfig,
   sanitizeConfig,
   saveBotConfig,
+  getIdleLogoutMinutesSync,
+  updateIdleLogoutMinutes,
 } = require('../lib/store');
+const {
+  MIN_IDLE_LOGOUT_MINUTES,
+  MAX_IDLE_LOGOUT_MINUTES,
+  normalizeIdleLogoutMinutes,
+} = require('../lib/idle-policy');
 const accounts = require('../lib/accounts-db');
 const {
   requireSession,
@@ -58,6 +65,38 @@ async function routeConfig(method, pathname, req, res) {
       ok: true,
       changed,
       messageLanguage: nextLang,
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/session/idle-timeout') {
+    checkCsrf(req, session);
+    requireBoss(session);
+    const body = await readBody(req, 4 * 1024);
+    const minutes = normalizeIdleLogoutMinutes(body.idleLogoutMinutes);
+    if (minutes === null) {
+      throw new HttpError(400, `会话空闲时长须为 ${MIN_IDLE_LOGOUT_MINUTES}–${MAX_IDLE_LOGOUT_MINUTES} 分钟的整数`);
+    }
+    const result = await updateIdleLogoutMinutes(minutes);
+    if (result.changed) {
+      accounts.audit({
+        actor: session.username,
+        action: 'config.idle_timeout',
+        target: 'idleLogoutMinutes',
+        ip,
+        detail: { idleLogoutMinutes: result.minutes },
+      });
+    }
+    return json(res, 200, {
+      ok: true,
+      changed: result.changed,
+      panelSettings: { idleLogoutMinutes: result.minutes },
+    });
+  }
+
+  if (method === 'GET' && pathname === '/api/session/idle-timeout') {
+    return json(res, 200, {
+      ok: true,
+      panelSettings: { idleLogoutMinutes: getIdleLogoutMinutesSync() },
     });
   }
 

@@ -40,7 +40,8 @@
     '系统管理': 'Administration',
     '总览': 'Overview',
     '志愿者路由': 'Volunteer Routing',
-    '账户管理': 'Account Management',
+    '设置': 'Settings',
+    '账户管理': 'Settings',
     '展开子菜单': 'Toggle submenu',
     '操作记录': 'Audit Log',
     '退出登录': 'Sign out',
@@ -442,7 +443,8 @@
     '不可用 · 等待规则定义': 'Unavailable · awaiting rules',
 
     // Audit Log
-    '返回账户管理': 'Back to Account Management',
+    '返回账户管理': 'Back to Settings',
+    '返回设置': 'Back to Settings',
     'AUDIT LOG': 'AUDIT LOG',
     '记录登录、密码变更、账户管理与安全模式切换操作。BOSS 可见全部；中层仅见自己与下属管理者范围；管理者仅见自己。': 'Logs sign-ins, password changes, account management, and safety mode changes. BOSS sees all; middles see themselves and subordinate managers; managers see only themselves.',
     '审计记录 · 按作用域可见': 'Audit log · scoped visibility',
@@ -559,7 +561,8 @@
     '服务器与频道 · Discord 志愿者控制台': 'Servers & Channels · Discord Volunteer Console',
     'Make Webhook · Discord 志愿者控制台': 'Make Webhooks · Discord Volunteer Console',
     '志愿者路由 · Discord 志愿者控制台': 'Volunteer Routing · Discord Volunteer Console',
-    '账户管理 · Discord 志愿者控制台': 'Account Management · Discord Volunteer Console',
+    '设置 · Discord 志愿者控制台': 'Settings · Discord Volunteer Console',
+    '账户管理 · Discord 志愿者控制台': 'Settings · Discord Volunteer Console',
     '操作记录 · Discord 志愿者控制台': 'Audit Log · Discord Volunteer Console',
 
     // Validation & Backend API error messages
@@ -720,11 +723,20 @@
     '验证码不存在或已过期，请重新发送验证码': 'Verification code is missing or expired. Please request a new code.',
     '验证码不正确或已作废，请重新发送验证码': 'Verification code is incorrect or invalidated. Please request a new code.',
     '长时间未操作，登录会话已清除，请重新登录': 'Your session was cleared after extended inactivity. Please sign in again.',
-    '超过 10 分钟未操作，已自动退出登录': 'Automatically signed out after 10 minutes of inactivity.',
-    '超过 10 分钟未操作，已自动退出登录，重新登录后回到刚才的页面': 'Automatically signed out after 10 minutes of inactivity. Sign in again to return to your last page.',
+    '会话空闲时长': 'Session idle timeout',
+    '超过该时长未操作将自动退出登录并保留当前页面；超过 3 倍时长将清除会话与保留页面。仅 Founder 可修改，保存后立即生效。': 'After this much inactivity you are signed out and your current page is remembered; after 3x that, the session and remembered page are cleared. Founder only; applies immediately.',
+    '空闲退出时长（分钟）': 'Idle sign-out after (minutes)',
+    '5–1440 分钟，默认 50 分钟': '5–1440 minutes, default 50',
+    '保存会话设置': 'Save session settings',
+    '会话空闲时长须为 5–1440 分钟的整数': 'Idle timeout must be a whole number of minutes between 5 and 1440.',
+    '会话空闲时长已更新。': 'Session idle timeout updated.',
+    '会话空闲时长未发生变化。': 'Session idle timeout unchanged.',
   };
 
   const dynamic = [
+    [/^超过 (\d+) 分钟未操作，已自动退出登录，重新登录后回到刚才的页面$/, (_, n) => `Automatically signed out after ${n} minutes of inactivity. Sign in again to return to your last page.`],
+    [/^超过 (\d+) 分钟未操作，已自动退出登录$/, (_, n) => `Automatically signed out after ${n} minutes of inactivity.`],
+    [/^会话空闲时长须为 (\d+)–(\d+) 分钟的整数$/, (_, a, b) => `Idle timeout must be a whole number of minutes between ${a} and ${b}.`],
     // Webhook & safety status
     [/^Make 目标 (\d+)$/, 'Make webhook $1'],
     [/^已保存：/, 'Saved: '],
@@ -903,7 +915,7 @@
     'webhooks': ['Make Webhook · Discord 志愿者控制台', 'Make Webhooks · Discord Volunteer Console'],
     'routing': ['志愿者路由 · Discord 志愿者控制台', 'Volunteer Routing · Discord Volunteer Console'],
     'accounts': ['账户列表 · Discord 志愿者控制台', 'Accounts · Discord Volunteer Console'],
-    'collaboration': ['账户管理 · Discord 志愿者控制台', 'Account Management · Discord Volunteer Console'],
+    'collaboration': ['设置 · Discord 志愿者控制台', 'Settings · Discord Volunteer Console'],
     'audit': ['操作记录 · Discord 志愿者控制台', 'Audit Log · Discord Volunteer Console'],
     'setup': ['开始向导 · Discord 志愿者控制台', 'Setup Wizard · Discord Volunteer Console'],
   };
