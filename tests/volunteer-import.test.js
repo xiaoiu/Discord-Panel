@@ -70,6 +70,20 @@ assert.deepEqual(
   [0, 1, 2, 3],
 );
 
+// Legacy English template: only a bare "Manager" column and no Operator
+// column reads as the responsible Operator, not the supervising Manager.
+const legacyMapping = detectFieldMapping(['UserID', 'Volunteer Name', 'Manager', 'Make Target ID (Optional)', 'Note (Optional)']);
+assert.deepEqual(
+  [legacyMapping.manager, legacyMapping.middle],
+  [2, -1],
+);
+// New template columns keep the new meanings when both are present.
+const newMapping = detectFieldMapping(['UserID', 'Volunteer Name', 'Operator', 'Manager']);
+assert.deepEqual(
+  [newMapping.manager, newMapping.middle],
+  [2, 3],
+);
+
 const users = [
   { username: 'boss1', role: 'founder' },
   { username: 'middle1', role: 'manager' },
