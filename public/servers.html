@@ -2,6 +2,13 @@
 <section class="view active" id="view-configuration">
         <div class="section-intro"><div><p class="eyebrow">BOT MONITORING</p><h2>服务器与频道</h2><p class="muted">手动编辑 Discord 服务器、父频道及具体 Thread ID。Bot 通过现有 Gateway 接收消息；面板不回查 Discord API，保存后 Bot 会自动加载新配置。</p></div><button id="add-server" class="button secondary">＋ 添加服务器</button></div>
         <div class="callout warning-callout"><b>配置范围</b><span>请填写 Bot 已加入的服务器 ID、频道 ID 和 Thread ID。Bot 将监听选中父频道及其下属 Thread，并可单独指定 Thread；ID 可从 Discord 客户端复制。</span></div>
+        <article id="bot-settings" class="panel-card receipt-settings" hidden>
+          <div>
+            <h3>Bot 设置</h3>
+            <p id="receipt-help">排错模式开启后，Bot 会在监听频道回复真人消息，即使没有被提及。此开关不影响 Make 转发。</p>
+          </div>
+          <label class="toggle"><input id="receipt-debug" type="checkbox" role="switch" aria-describedby="receipt-help" disabled><span>排错模式</span></label>
+        </article>
         <div id="server-cards" class="stack"></div>
-        <div class="save-row"><span class="muted">保存时 DRY_RUN 保持 true；不发送 Make 请求。</span><button id="save-config-a" class="button primary">保存服务器配置</button></div>
+        <div class="save-row"><span class="muted">保存监听范围不会切换 Make 转发或排错模式。</span><button id="save-config-a" class="button primary">保存服务器配置</button></div>
       </section>

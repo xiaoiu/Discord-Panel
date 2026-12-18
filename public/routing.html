@@ -39,14 +39,39 @@
 
   <div class="routing-layout">
     <div class="routing-main">
+      <article class="panel-card routing-queue-card" id="routing-notices" hidden>
+        <div class="card-heading compact-heading">
+          <div class="routing-card-title-row">
+            <h3>未匹配路由</h3>
+            <span class="routing-meta-count" id="routing-notice-count"></span>
+          </div>
+        </div>
+        <p class="inbox-note">配置了多个 Webhook，Bot 无法确定这些消息应发往哪个目标，已暂停转发。</p>
+        <div class="conflict-list" id="routing-notice-list"></div>
+      </article>
       <article class="panel-card routing-queue-card" id="conflict-messages-card">
         <div class="card-heading compact-heading">
           <div class="routing-card-title-row">
             <h3>待处理冲突消息</h3>
-            <span id="conflict-msg-count-pill" class="routing-meta-count" hidden>0 条待确认</span>
+          </div>
+          <div class="routing-mode-tabs inbox-tabs">
+            <button class="routing-mode-tab active" type="button" data-inbox-tab="pending" aria-pressed="true"><span>待确认</span> <span id="pending-count">0</span></button>
+            <button class="routing-mode-tab" type="button" data-inbox-tab="resolved" aria-pressed="false"><span>已确认未补发</span> <span id="resolved-count">0</span></button>
           </div>
         </div>
         <div id="conflict-message-list" class="conflict-list"></div>
+        <dialog id="resend-confirmation" class="cue-dialog" aria-labelledby="resend-title">
+          <form method="dialog" class="dialog-form">
+            <h2 id="resend-title">确认补发到 Make</h2>
+            <dl id="resend-summary" class="resend-summary"></dl>
+            <div id="resend-preview"></div>
+            <p class="inbox-note">仅补发所选消息，不会另发 Discord 回执。</p>
+            <div class="dialog-actions">
+              <button type="submit" value="cancel" class="button secondary" autofocus>取消</button>
+              <button type="submit" value="send" class="button primary">确认补发</button>
+            </div>
+          </form>
+        </dialog>
       </article>
 
       <article class="panel-card routing-queue-card" id="dedicated-target-alerts-card">
@@ -77,12 +102,12 @@
         </div>
 
         <div class="routing-filter-bar">
-          <input id="routing-search" type="search" placeholder="搜索 UserID、姓名、管理者或备注" aria-label="搜索路由名单" autocomplete="off">
+          <input id="routing-search" type="search" placeholder="搜索 UserID、姓名、Operator 或备注" aria-label="搜索路由名单" autocomplete="off">
         </div>
 
         <div class="routing-table-head" id="routing-table-head" aria-hidden="true">
           <span>志愿者 / UserID</span>
-          <span>负责管理者</span>
+          <span>负责 Operator</span>
           <span>归属状态</span>
           <span class="align-right">操作</span>
         </div>
@@ -106,11 +131,11 @@
           <form id="routing-import-form" class="routing-stack-form">
             <label>Excel 文件（.xlsx）
               <input id="routing-xlsx-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-              <span class="field-hint">按表里的名字到服务器成员中匹配 UserID；同名或匹配不到的会单独列出待确认。列名可自动识别，也可在预览里手动指定哪列是志愿者/管理者/中层</span>
+              <span class="field-hint">按表里的名字到服务器成员中匹配 UserID；同名或匹配不到的会单独列出待确认。列名可自动识别，也可在预览里手动指定哪列是志愿者/Operator/Manager</span>
             </label>
-            <label id="routing-default-manager-wrap">默认负责管理者
+            <label id="routing-default-manager-wrap">默认负责 Operator
               <select id="routing-default-manager"></select>
-              <span class="field-hint">表格未填写负责管理者时使用</span>
+              <span class="field-hint">表格未填写负责 Operator 时使用</span>
             </label>
             <button id="routing-import-submit" class="button primary full" type="submit">生成导入预览</button>
           </form>
@@ -126,7 +151,7 @@
             <label>志愿者姓名
               <input id="route-volunteer-name" type="text" maxlength="100" placeholder="可选">
             </label>
-            <label id="route-manager-wrap">负责管理者
+            <label id="route-manager-wrap">负责 Operator
               <select id="route-manager-select"></select>
             </label>
             <label>专属 Make 目标
@@ -137,8 +162,8 @@
         </div>
 
         <div class="routing-rules-foot">
-          <div class="routing-rule-item">多名单重复人员将等待确认后发送</div>
-          <div class="routing-rule-item">管理者只能放弃、把志愿者让给对方，不能自己认领</div>
+          <div class="routing-rule-item">归属确认后，只有勾选并确认补发的消息才会发送</div>
+          <div class="routing-rule-item">Operator 只能放弃、把志愿者让给对方，不能自己认领</div>
         </div>
       </article>
     </aside>

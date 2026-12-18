@@ -86,6 +86,27 @@ async function routeConfig(method, pathname, req, res) {
     });
   }
 
+  if (method === 'POST' && pathname === '/api/receipt-debug') {
+    checkCsrf(req, session);
+    requireBoss(session);
+    const { enabled } = await readBody(req, 1024);
+    if (typeof enabled !== 'boolean') throw new HttpError(400, '排错模式值无效');
+    const changed = await withConfigLock(async () => {
+      const config = await readConfig();
+      if (config.receiptDebug === enabled) return false;
+      config.receiptDebug = enabled;
+      await writeConfig(config);
+      return true;
+    });
+    if (changed) {
+      accounts.audit({
+        actor: session.username, ip, target: 'receiptDebug',
+        action: enabled ? 'receipt_debug.enable' : 'receipt_debug.disable',
+      });
+    }
+    return json(res, 200, { ok: true, enabled, changed });
+  }
+
   if (method === 'POST' && pathname === '/api/security-mode') {
     checkCsrf(req, session);
     requireBoss(session);

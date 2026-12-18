@@ -22,16 +22,16 @@
 | `/setup.html` | 开始向导（Setup Wizard） | 仅首次未初始化时开放 | 校验 SQLite 存储路径并创建首个 BOSS 账号 |
 | `/` | 总览（Overview） | `manager` / `middle` / `boss` | 按作用域查看统计指标、当前保护状态与常用入口 |
 | `/history.html` | 消息历史（Message History） | `manager` / `middle` / `boss` | 按作用域分页翻阅登记频道内的归档消息；未归属消息仅 BOSS 可见 |
-| `/servers.html` | 服务器与频道（Servers & Channels） | `boss` | 配置监听的 Discord Guild ID、父频道 ID 与独立 Thread ID |
+| `/servers.html` | 服务器与频道（Servers & Channels） | `boss` | 配置监听范围，按需打开排错模式接收 Discord 回执 |
 | `/webhooks.html` | Make Webhook | `manager` / `middle` / `boss` | 按管理者用户名前缀作用域添加、启停或替换 Make Webhook 目标（掩码化保存） |
-| `/routing.html` | 志愿者路由（Volunteer Routing） | `manager` / `middle` / `boss` | 按作用域导入 `.xlsx` 加密名单并处理冲突；跨中层冲突仅 BOSS 最终裁决 |
-| `/collaboration.html` | 账户与协作（Accounts & Collaboration） | `manager` / `middle` / `boss` | 修改个人密码、查看轮换记录；BOSS/中层按层级管理账号，初始 BOSS 领取 Root 凭据 |
+| `/routing.html` | 志愿者路由（Volunteer Routing） | `manager` / `middle` / `boss` | 按权限导入名单、确认归属和勾选消息补发。BOSS 和 Root 可处理未匹配路由通知 |
+| `/collaboration.html` | 账户管理（Account Management） | `manager` / `middle` / `boss` | 修改个人密码、查看轮换记录；BOSS/中层按层级管理账号，初始 BOSS 领取 Root 凭据 |
 | `/audit.html` | 操作记录（Audit Log） | `manager` / `middle` / `boss` | 按作用域检索审计日志；BOSS 可见全部 |
 
 ---
 
 ## 核心设计原则
 
-1. **默认安全拦截（Safe by Default）**：系统初始及配置保存时均保持 `DRY_RUN = true`，未经过明确二次确认绝不向外部 Webhook 发送真实请求。
+1. **默认安全拦截（Safe by Default）**：默认拦截向 Make 的发送和补发。保存监听配置时保留现有档位。Discord 回执由独立的排错开关控制，默认关闭。
 2. **敏感凭据最小暴露**：面板进程完全不读取 Discord Bot Token；用户密码永不明文过网；志愿者名单落库全字段加密。
-3. **冲突宁停勿错**：一旦发现同一志愿者 `UserID` 同时登记在两位管理者名下，宁可原地留存消息并亮起黄色警告 `⚠️` 等待人工核实，也绝不错误转发。
+3. **冲突处理**。同一 `UserID` 归属多个管理者时，消息留在本地，按所选消息确认归属。只有明确勾选并确认补发的消息才会提交给 Bot。

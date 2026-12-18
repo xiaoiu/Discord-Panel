@@ -2,6 +2,7 @@
 const { HttpError, json, readBody, parseCookies } = require('../lib/http-util');
 const accounts = require('../lib/accounts-db');
 const security = require('../lib/security');
+const { renameAccountUsername } = require('../lib/user-rename');
 const {
   buildSessionCookie,
   clientUser,
@@ -17,8 +18,16 @@ const {
   clearLoginFailures,
 } = require('../lib/session');
 
+const ALLOW_TEMP_PASSWORD_PATHS = new Set([
+  '/api/me',
+  '/api/logout',
+  '/api/password-history/salts',
+  '/api/change-password',
+  '/api/session/activity',
+]);
+
 async function routeAuth(method, pathname, req, res) {
-  // 1) Issue a login challenge (rate-limited, anti-enumeration).
+  // 1) Issue a login challenge (rate-limited, anti-enumeration, username -> UserID -> salt).
   if (pathname === '/api/auth/challenge' && method === 'POST') {
     const ip = clientIp(req);
     rateLimitChallenge(ip);
@@ -28,7 +37,7 @@ async function routeAuth(method, pathname, req, res) {
     return json(res, 200, security.issueLoginChallenge(username));
   }
 
-  // 2) Login with challenge-response proof (or strictly-gated one-time legacy upgrade).
+  // 2) Login with challenge-response proof (username -> UserID -> UserID-bound credentials).
   if (pathname === '/api/login' && method === 'POST') {
     const ip = clientIp(req);
     const body = await readBody(req, 16 * 1024);
@@ -45,30 +54,39 @@ async function routeAuth(method, pathname, req, res) {
     // SEC-06: Legacy plaintext upgrade path is ONLY permitted for unmigrated accounts (!loginVerifier && passwordHash).
     if (body.password !== undefined && !proof) {
       const checkPassword = require('../lib/password').checkPassword;
-      const user = accounts.getUser(username);
-      const eligibleLegacy = Boolean(user && !user.disabled && !user.loginVerifier && user.passwordHash);
-      const valid = eligibleLegacy && await checkPassword(String(body.password), user.passwordHash);
+      const userId = accounts.findUserIdByUsername(username);
+      const user = userId ? accounts.getUserById(userId) : null;
+      const creds = userId ? accounts.getCredentialsByUserId(userId) : null;
+      const eligibleLegacy = Boolean(user && !user.disabled && creds && !creds.loginVerifier && creds.passwordHash);
+      const valid = eligibleLegacy && await checkPassword(String(body.password), creds.passwordHash);
       if (!valid) {
         recordLoginFailure(ip, rateKeys, username);
         security.auditLogin({
           username,
+          userId: user?.id || null,
           ip,
           ok: false,
-          reason: user?.loginVerifier ? 'legacy_downgrade_blocked' : 'invalid_credentials',
+          reason: creds?.loginVerifier ? 'legacy_downgrade_blocked' : 'invalid_credentials',
         });
         throw new HttpError(401, '账号或密码不正确');
       }
       const upgraded = security.upgradeLegacyCredentials({
+        userId: user.id,
         username: user.username,
         password: String(body.password),
         actor: user.username,
       });
       clearLoginFailures(ip, user.username);
-      security.auditLogin({ username: user.username, ip, ok: true, legacy: true });
+      security.auditLogin({ username: user.username, userId: user.id, ip, ok: true, legacy: true });
       const fresh = await require('../lib/store').readUsers();
       const { id, session, maxAge } = createSession(upgraded || user, fresh);
       return json(res, 200, {
-        user: { ...clientUser(upgraded || user), isInitialBoss: session.isInitialBoss, isInitialAdmin: session.isInitialAdmin },
+        user: {
+          ...clientUser(upgraded || user),
+          isInitialFounder: session.isInitialFounder,
+          isInitialBoss: session.isInitialBoss,
+          isInitialAdmin: session.isInitialAdmin,
+        },
         csrf: session.csrf,
       }, {
         'Set-Cookie': buildSessionCookie(id, maxAge, req),
@@ -91,11 +109,16 @@ async function routeAuth(method, pathname, req, res) {
       throw new HttpError(401, msg);
     }
     clearLoginFailures(ip, result.user.username);
-    security.auditLogin({ username: result.user.username, ip, ok: true });
+    security.auditLogin({ username: result.user.username, userId: result.user.id, ip, ok: true });
     const users = await require('../lib/store').readUsers();
     const { id, session, maxAge } = createSession(result.user, users);
     return json(res, 200, {
-      user: { ...clientUser(result.user), isInitialBoss: session.isInitialBoss, isInitialAdmin: session.isInitialAdmin },
+      user: {
+        ...clientUser(result.user),
+        isInitialFounder: session.isInitialFounder,
+        isInitialBoss: session.isInitialBoss,
+        isInitialAdmin: session.isInitialAdmin,
+      },
       csrf: session.csrf,
     }, {
       'Set-Cookie': buildSessionCookie(id, maxAge, req),
@@ -104,7 +127,8 @@ async function routeAuth(method, pathname, req, res) {
 
   if (!pathname.startsWith('/api/')) return false;
 
-  const session = await requireSession(req);
+  const allowMustChangePassword = ALLOW_TEMP_PASSWORD_PATHS.has(pathname);
+  const session = await requireSession(req, { allowMustChangePassword });
   const ip = clientIp(req);
 
   if (method === 'POST' && pathname === '/api/session/activity') {
@@ -121,9 +145,14 @@ async function routeAuth(method, pathname, req, res) {
   if (method === 'GET' && pathname === '/api/me') {
     return json(res, 200, {
       user: {
+        id: session.userId,
+        userId: session.userId,
         username: session.username,
         role: session.role,
+        supervisorId: session.supervisorId || null,
         supervisorUsername: session.supervisorUsername || null,
+        mustChangePassword: Boolean(session.mustChangePassword),
+        isInitialFounder: session.isInitialFounder,
         isInitialBoss: session.isInitialBoss,
         isInitialAdmin: session.isInitialAdmin,
       },
@@ -131,43 +160,69 @@ async function routeAuth(method, pathname, req, res) {
     });
   }
 
+  if (method === 'POST' && pathname === '/api/me/username') {
+    checkCsrf(req, session);
+    if (session.role === 'root') {
+      throw new HttpError(403, 'Root 灾备账号不可修改用户名');
+    }
+    const body = await readBody(req, 4 * 1024);
+    const { user } = await renameAccountUsername({
+      userId: session.userId,
+      newUsername: body.username,
+      actor: session.username,
+      ip,
+    });
+    return json(res, 200, {
+      ok: true,
+      user: {
+        ...clientUser(user),
+        isInitialFounder: session.isInitialFounder,
+        isInitialBoss: session.isInitialBoss,
+        isInitialAdmin: session.isInitialAdmin,
+      },
+    });
+  }
+
   if (method === 'GET' && pathname === '/api/password-history/salts') {
     return json(res, 200, {
-      salts: security.getPasswordHistorySalts(session.username),
+      salts: security.getPasswordHistorySaltsById(session.userId),
       iterations: security.PBKDF2_ITERATIONS,
     });
   }
 
   if (method === 'GET' && pathname === '/api/root-bootstrap/status') {
-    if (!session.isInitialAdmin || session.role !== 'boss') {
-      throw new HttpError(403, '只有初始 BOSS 可以领取初始凭据');
+    if (!session.isInitialFounder || session.role !== 'founder') {
+      throw new HttpError(403, '只有初始 Founder 可以领取初始凭据');
     }
     return json(res, 200, security.rootBootstrapStatus());
   }
 
   if (method === 'POST' && pathname === '/api/root-bootstrap/reveal') {
     checkCsrf(req, session);
-    if (!session.isInitialAdmin || session.role !== 'boss') {
+    if (!session.isInitialFounder || session.role !== 'founder') {
       security.audit({ actor: session.username, action: 'root_credential.reveal', target: 'root', ip, result: 'denied' });
-      throw new HttpError(403, '只有初始 BOSS 可以领取初始凭据');
+      throw new HttpError(403, '只有初始 Founder 可以领取初始凭据');
     }
     const rateKeys = rateLimitLogin(ip, session.username);
     const body = await readBody(req, 16 * 1024);
     try {
       if (body.currentPassword !== undefined && !body.proof) {
         const checkPassword = require('../lib/password').checkPassword;
-        const user = accounts.getUser(session.username);
-        const eligibleLegacy = Boolean(user && !user.loginVerifier && user.passwordHash);
-        if (!eligibleLegacy || !(await checkPassword(String(body.currentPassword), user.passwordHash))) {
+        const user = accounts.getUserById(session.userId);
+        const creds = accounts.getCredentialsByUserId(session.userId);
+        const eligibleLegacy = Boolean(user && creds && !creds.loginVerifier && creds.passwordHash);
+        if (!eligibleLegacy || !(await checkPassword(String(body.currentPassword), creds.passwordHash))) {
           recordLoginFailure(ip, rateKeys, session.username);
-          throw new HttpError(403, '初始 BOSS 当前密码不正确');
+          throw new HttpError(403, '初始 Founder 当前密码不正确');
         }
         security.upgradeLegacyCredentials({
+          userId: session.userId,
           username: session.username,
           password: String(body.currentPassword),
           actor: session.username,
         });
         const credential = security.revealRootCredential({
+          userId: session.userId,
           username: session.username,
           password: String(body.currentPassword),
         });
@@ -177,6 +232,7 @@ async function routeAuth(method, pathname, req, res) {
       }
 
       const credential = security.revealRootCredential({
+        userId: session.userId,
         username: session.username,
         challengeId: body.challengeId,
         proof: body.proof,
@@ -209,6 +265,7 @@ async function routeAuth(method, pathname, req, res) {
 
     if (body.newLoginVerifier) {
       const check = security.verifyLoginProof({
+        userId: session.userId,
         username: session.username,
         challengeId: body.challengeId,
         proof: body.proof,
@@ -220,6 +277,7 @@ async function routeAuth(method, pathname, req, res) {
       }
       try {
         await security.setCredentials({
+          userId: session.userId,
           username: session.username,
           loginSalt: body.newLoginSalt,
           loginVerifier: body.newLoginVerifier,
@@ -227,26 +285,36 @@ async function routeAuth(method, pathname, req, res) {
           action: 'self',
           actor: session.username,
           currentVerifierB64: check.user.loginVerifier,
+          mustChangePassword: false,
         });
       } catch (error) {
         throw new HttpError(error.status || 400, error.message);
       }
       clearLoginFailures(ip, session.username);
-      // SEC-08: Revoke all sessions for this user and issue a fresh rotated session cookie
-      revokeUserSessions(session.username);
+      revokeUserSessions(session.userId);
       const freshUsers = await require('../lib/store').readUsers();
-      const freshUser = accounts.getUser(session.username);
+      const freshUser = accounts.getUserById(session.userId);
       const { id, session: nextSession, maxAge } = createSession(freshUser, freshUsers);
-      return json(res, 200, { ok: true, csrf: nextSession.csrf }, {
+      return json(res, 200, {
+        ok: true,
+        csrf: nextSession.csrf,
+        user: {
+          ...clientUser(freshUser),
+          isInitialFounder: nextSession.isInitialFounder,
+          isInitialBoss: nextSession.isInitialBoss,
+          isInitialAdmin: nextSession.isInitialAdmin,
+        },
+      }, {
         'Set-Cookie': buildSessionCookie(id, maxAge, req),
       });
     }
 
     // Strictly-gated legacy migration password change
     const checkPassword = require('../lib/password').checkPassword;
-    const user = accounts.getUser(session.username);
-    const eligibleLegacy = Boolean(user && !user.loginVerifier && user.passwordHash);
-    if (!eligibleLegacy || !(await checkPassword(String(body.currentPassword || ''), user.passwordHash))) {
+    const user = accounts.getUserById(session.userId);
+    const creds = accounts.getCredentialsByUserId(session.userId);
+    const eligibleLegacy = Boolean(user && creds && !creds.loginVerifier && creds.passwordHash);
+    if (!eligibleLegacy || !(await checkPassword(String(body.currentPassword || ''), creds.passwordHash))) {
       recordLoginFailure(ip, rateKeys, session.username);
       security.audit({ actor: session.username, action: 'password.changed', target: session.username, ip, result: 'denied' });
       throw new HttpError(403, '当前密码不正确');
@@ -256,16 +324,27 @@ async function routeAuth(method, pathname, req, res) {
       throw new HttpError(400, '新密码需至少 12 个字符');
     }
     security.upgradeLegacyCredentials({
+      userId: session.userId,
       username: session.username,
       password: next,
       actor: session.username,
+      clearMustChangePassword: true,
     });
     clearLoginFailures(ip, session.username);
-    revokeUserSessions(session.username);
+    revokeUserSessions(session.userId);
     const freshUsers = await require('../lib/store').readUsers();
-    const freshUser = accounts.getUser(session.username);
+    const freshUser = accounts.getUserById(session.userId);
     const { id, session: nextSession, maxAge } = createSession(freshUser, freshUsers);
-    return json(res, 200, { ok: true, csrf: nextSession.csrf }, {
+    return json(res, 200, {
+      ok: true,
+      csrf: nextSession.csrf,
+      user: {
+        ...clientUser(freshUser),
+        isInitialFounder: nextSession.isInitialFounder,
+        isInitialBoss: nextSession.isInitialBoss,
+        isInitialAdmin: nextSession.isInitialAdmin,
+      },
+    }, {
       'Set-Cookie': buildSessionCookie(id, maxAge, req),
     });
   }

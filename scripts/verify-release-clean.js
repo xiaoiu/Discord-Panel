@@ -177,7 +177,7 @@ function verifyStaticBoundaries(stageRoot, repoRoot, { allowMissingReadmeEn }) {
   }
 
   // 5. Shell syntax check & deploy.sh proxy config check
-  for (const shName of ['deploy.sh', 'upgrade.sh', 'uninstall.sh']) {
+  for (const shName of ['deploy.sh', 'upgrade.sh', 'uninstall.sh', 'tools/panel-cli.sh']) {
     const shPath = path.join(stageRoot, shName);
     const stat = fs.lstatSync(shPath, { throwIfNoEntry: false });
     if (!stat?.isFile() || stat.size === 0) {
@@ -387,6 +387,9 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
     assert.ok(!setupHtml.includes('language-control'), '/setup.html must not contain language-control');
     assert.ok(!setupHtml.includes('Bilingual UI'), '/setup.html must not contain Bilingual UI');
     assert.ok(setupHtml.includes('English Interface'), '/setup.html must mention English Interface');
+    assert.match(setupHtml, /<input id="setup-admin-username"[^>]*pattern="\[A-Za-z0-9\]\+"/);
+    assert.ok(setupHtml.includes('src="/username.js"'));
+    await anon.expect(200, '/username.js');
 
     const setupStatus = await anon.expect(200, '/api/setup/status');
     assert.strictEqual(setupStatus.needsSetup, true);
@@ -400,6 +403,10 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
     });
     const bossPw = 'Release-Smoke-Boss-1!';
     const bossMat = await lc.makeLoginMaterial(bossPw);
+    const invalidName = await anon.expect(400, '/api/setup/complete', {
+      method: 'POST', body: JSON.stringify({ dbPath, username: 'boss.old', ...bossMat }),
+    });
+    assert.match(invalidName.error, /English letters or digits/);
     const missingCodeErr = await anon.expect(401, '/api/setup/complete', {
       method: 'POST',
       body: JSON.stringify({
@@ -476,7 +483,7 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
     const boss = new SmokeClient(baseUrl);
     const bossLogin = await lc.performLogin('boss1', bossPw, boss.api);
     boss.csrf = bossLogin.csrf;
-    assert.strictEqual(bossLogin.user.role, 'boss');
+    assert.strictEqual(bossLogin.user.role, 'founder');
 
     async function createUser(actor, username, role, pw, supervisorUsername = null) {
       const m = await lc.makeLoginMaterial(pw);
@@ -491,21 +498,82 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
         }),
       });
     }
-    await createUser(boss, 'mid1', 'middle', 'Middle-User-Pw-1!');
-    await createUser(boss, 'mgr1', 'manager', 'Manager-User-Pw-1!', 'mid1');
-    await createUser(boss, 'mgr2', 'manager', 'Manager-User-Pw-2!', 'mid1');
+    async function completeFirstLoginPasswordChange(client, username, tempPw, nextPw) {
+      const loginData = await lc.performLogin(username, tempPw, client.api);
+      client.csrf = loginData.csrf;
+      assert.strictEqual(loginData.user.mustChangePassword, true);
+      const blocked = await client.expect(403, '/api/routing');
+      assert.strictEqual(blocked.code, 'must_change_password');
+      const [proof, salts] = await Promise.all([
+        lc.provePassword(username, tempPw, client.api),
+        client.api('/api/password-history/salts'),
+      ]);
+      const mat = await lc.makeLoginMaterial(nextPw);
+      const prior = await lc.derivePriorVerifiers(nextPw, salts.salts, salts.iterations);
+      const changed = await client.expect(200, '/api/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: proof.challengeId,
+          proof: proof.proof,
+          newLoginSalt: mat.loginSalt,
+          newLoginVerifier: mat.loginVerifier,
+          priorVerifiersCheck: prior,
+        }),
+      });
+      client.csrf = changed.csrf;
+      assert.strictEqual(changed.user.mustChangePassword, false);
+      return changed;
+    }
+
+    // Only one Founder account may exist globally
+    const secondFounderMat = await lc.makeLoginMaterial('Second-Founder-Pw-1!');
+    await boss.expect(409, '/api/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: 'boss2',
+        role: 'founder',
+        loginSalt: secondFounderMat.loginSalt,
+        loginVerifier: secondFounderMat.loginVerifier,
+      }),
+    });
+
+    await createUser(boss, 'mid1', 'manager', 'Manager-User-Pw-1!');
+    await createUser(boss, 'mgr1', 'operator', 'Operator-Temp-Pw-1!', 'mid1');
+    await createUser(boss, 'mgr2', 'operator', 'Operator-Temp-Pw-2!', 'mid1');
 
     const mgr1 = new SmokeClient(baseUrl);
-    mgr1.csrf = (await lc.performLogin('mgr1', 'Manager-User-Pw-1!', mgr1.api)).csrf;
+    await completeFirstLoginPasswordChange(mgr1, 'mgr1', 'Operator-Temp-Pw-1!', 'Operator-Final-Pw-1!');
     const mgr2 = new SmokeClient(baseUrl);
-    mgr2.csrf = (await lc.performLogin('mgr2', 'Manager-User-Pw-2!', mgr2.api)).csrf;
+    await completeFirstLoginPasswordChange(mgr2, 'mgr2', 'Operator-Temp-Pw-2!', 'Operator-Final-Pw-2!');
 
     await mgr1.expect(403, '/api/users');
+
+    const createHtml = await boss.expect(200, '/collaboration.html');
+    assert.match(createHtml, /<input id="new-username"[^>]*pattern="\[A-Za-z0-9\]\+"/);
+    for (const username of ['a.b', 'a_b', 'a@b', 'a-b', 'RoOt']) {
+      const error = await boss.expect(400, '/api/users', {
+        method: 'POST', body: JSON.stringify({ username, role: 'operator', ...bossMat }),
+      });
+      assert.strictEqual(error.error, invalidName.error);
+    }
+    const settings = await boss.expect(200, '/servers.html');
+    assert.ok(settings.includes('id="receipt-debug"') && settings.includes('Debugging mode'));
+    const routingHtml = await boss.expect(200, '/routing.html');
+    assert.ok(routingHtml.includes('id="resend-confirmation"') && routingHtml.includes('src="/routing-inbox.js"'));
+    assert.ok(routingHtml.includes('Unrouted messages'));
+    assert.strictEqual((await boss.expect(200, '/api/config')).receiptDebug, false);
+    const debug = { method: 'POST', body: JSON.stringify({ enabled: true }) };
+    await mgr1.expect(403, '/api/receipt-debug', debug);
+    await mgr1.expect(403, '/api/routing/notices?details=1');
+    await boss.expect(400, '/api/receipt-debug', { method: 'POST', body: '{"enabled":"false"}' });
+    assert.strictEqual((await boss.expect(200, '/api/receipt-debug', debug)).enabled, true);
+    assert.strictEqual((await boss.expect(200, '/api/routing/notices')).count, 0);
 
     await boss.expect(200, '/api/config', {
       method: 'PUT',
       body: JSON.stringify({
         servers: [{ guildId: '333333333333333333', name: 'Smoke Guild', channelIds: ['444444444444444444'], threadIds: [] }],
+        receiptDebug: false,
         webhookTargets: [
           { id: 'wh-mgr1', name: 'mgr1-Main', url: 'https://hook.eu1.make.com/smoke1', enabled: true },
           { id: 'wh-mgr2', name: 'mgr2-Main', url: 'https://hook.eu1.make.com/smoke2', enabled: true },
@@ -513,6 +581,10 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
       }),
     });
 
+    const saved = await boss.expect(200, '/api/config');
+    assert.strictEqual(saved.receiptDebug, true, 'Saving channels must preserve the explicit debug choice');
+    assert.strictEqual(saved.dryRun, true);
+    await boss.expect(200, '/api/receipt-debug', { method: 'POST', body: '{"enabled":false}' });
     const conflictUid = '111111111111111111';
     await mgr1.expect(201, '/api/routing/entries', {
       method: 'POST',
@@ -525,7 +597,7 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
     assert.strictEqual(conflictRes.conflict, true);
     assert.strictEqual(
       conflictRes.conflictReason,
-      'This UserID appears on two managers’ rosters and requires confirmation of ownership.',
+      'This UserID appears on two Operators’ rosters and requires confirmation of ownership.',
     );
 
     // 4. Parameterless GET /api/routing/template.xlsx returns pure English 'Volunteer Roster'
@@ -541,7 +613,7 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
     assert.deepStrictEqual(tplHeaders, [
       'UserID',
       'Volunteer Name',
-      'Manager',
+      'Operator',
       'Make Target ID (Optional)',
       'Note (Optional)',
     ]);
@@ -589,13 +661,28 @@ async function runSmokeTests(stageRoot, nodeModulesInfo) {
     assert.strictEqual(directImport.imported, 1);
 
     const routingList = await boss.expect(200, '/api/routing');
+    assert.ok(Array.isArray(routingList.resolvedMessages));
+    assert.ok(!JSON.stringify(routingList).includes('hook.eu1.make.com'));
+    await boss.expect(400, '/api/routing/resolve', {
+      method: 'POST', body: JSON.stringify({ userId: conflictUid, targetManager: 'mgr1', messageIds: [] }),
+    });
     const importedRow = routingList.routes.find((r) => r.userId === '444444444444444444');
     assert.ok(importedRow, 'Imported row with Chinese headers missing in /api/routing');
     assert.strictEqual(importedRow.managerUsername, 'mgr1');
     assert.strictEqual(importedRow.webhookTargetId, 'wh-mgr1');
 
+    // Verify UserID-bound password survives self-rename
+    const renamed = await mgr2.expect(200, '/api/me/username', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'mgr2renamed' }),
+    });
+    assert.strictEqual(renamed.user.username, 'mgr2renamed');
+    const mgr2AfterRename = new SmokeClient(baseUrl);
+    const relogin = await lc.performLogin('mgr2renamed', 'Operator-Final-Pw-2!', mgr2AfterRename.api);
+    assert.strictEqual(relogin.user.id, renamed.user.id);
+
     // Verify static assets from stage also have 0 CJK
-    for (const assetPath of ['/style.css', '/app.js', '/setup.js', '/i18n.js', '/login-crypto.js']) {
+    for (const assetPath of ['/style.css', '/app.js', '/setup.js', '/i18n.js', '/login-crypto.js', '/username.js', '/routing-inbox.js']) {
       await anon.expect(200, assetPath);
     }
   } finally {

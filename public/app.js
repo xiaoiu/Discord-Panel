@@ -210,6 +210,13 @@ function showToast(message, options = false) {
   item.innerHTML = `<div class="win10-toast-header"><span class="win10-toast-app-icon" aria-hidden="true"><img src="/discord-symbol.svg" alt="" width="11" height="9"></span><span class="win10-toast-app-name">Discord 志愿者控制台</span><button class="win10-toast-dismiss" type="button" aria-label="关闭通知" title="关闭通知"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 2.2 9.8 9.8M9.8 2.2 2.2 9.8"></path></svg></button></div><div class="win10-toast-body"><strong class="win10-toast-title"></strong><p class="win10-toast-message"></p></div>`;
   item.querySelector('.win10-toast-title').textContent = customTitle || defaultToastSource();
   item.querySelector('.win10-toast-message').textContent = message;
+  if (isObj && options.routingNotice) {
+    const link = document.createElement('a');
+    link.className = 'notice-link';
+    link.href = '/routing.html#routing-notices';
+    link.textContent = '查看未匹配消息';
+    item.querySelector('.win10-toast-body').append(link);
+  }
   slot.append(item);
   stack.append(slot);
   window.panelI18n?.apply?.(slot);
@@ -299,6 +306,7 @@ function showLogin() {
   auditBeforeId = null;
   auditHasMore = false;
   routingData = null;
+  routingInbox.stop();
   for (const sel of ['#history-list', '#audit-list', '#user-list', '#routing-list', '#conflict-message-list', '#pw-history-list']) {
     $(sel)?.replaceChildren();
   }
@@ -318,19 +326,37 @@ function showLogin() {
   if (rootBootstrapError) rootBootstrapError.textContent = '';
   const rootBootstrapDialog = $('#root-bootstrap-dialog');
   if (rootBootstrapDialog?.open) rootBootstrapDialog.close();
+  const forceScreen = $('#force-password-screen');
+  if (forceScreen) forceScreen.hidden = true;
   appShell.hidden = true;
   loginScreen.hidden = false;
 }
-function isBossUser() { return ['root', 'boss'].includes(currentUser?.role); }
-function isMiddleUser() { return currentUser?.role === 'middle'; }
-function isManagerUser() { return currentUser?.role === 'manager'; }
-function canManageOperations() { return ['root', 'boss', 'middle', 'manager'].includes(currentUser?.role); }
-function canManageAccounts() { return ['root', 'boss', 'middle'].includes(currentUser?.role); }
+function isBossUser() { return ['root', 'founder'].includes(currentUser?.role); }
+function isMiddleUser() { return currentUser?.role === 'manager'; }
+function isOperatorUser() { return currentUser?.role === 'operator'; }
+function canManageOperations() { return ['root', 'founder', 'manager', 'operator'].includes(currentUser?.role); }
+function canManageAccounts() { return ['root', 'founder', 'manager'].includes(currentUser?.role); }
 function canManageGlobalConfig() { return isBossUser(); }
 function roleLabel(role) {
-  return role === 'root' ? 'Root 灾备' : role === 'boss' ? 'BOSS' : role === 'middle' ? '中层' : role === 'manager' ? '管理者' : '未知角色';
+  return role === 'root' ? 'Root 灾备' : role === 'founder' ? 'Founder' : role === 'manager' ? 'Manager' : role === 'operator' ? 'Operator' : '未知角色';
+}
+function showForcePassword() {
+  routingInbox.stop();
+  loginScreen.hidden = true;
+  appShell.hidden = true;
+  const forceScreen = $('#force-password-screen');
+  if (forceScreen) forceScreen.hidden = false;
+  const errBox = $('#force-password-error');
+  if (errBox) errBox.textContent = '';
+  $('#force-current-password')?.focus();
 }
 function showApp() {
+  if (currentUser?.mustChangePassword) {
+    showForcePassword();
+    return;
+  }
+  const forceScreen = $('#force-password-screen');
+  if (forceScreen) forceScreen.hidden = true;
   loginScreen.hidden = true;
   appShell.hidden = false;
   const badge = $('#user-badge');
@@ -371,6 +397,7 @@ function showApp() {
     setCollabSubmenuOpen(true);
   }
   activateView(page);
+  routingInbox.start(isBoss);
   if (page === 'overview') loadOverview();
   if (['overview', 'history', 'configuration', 'webhooks'].includes(page)) {
     loadConfig().then(() => {
@@ -381,9 +408,13 @@ function showApp() {
     loadUsers();
   }
   if (page === 'collaboration') {
+    const renameCard = $('#rename-self-card');
+    if (renameCard) renameCard.hidden = currentUser.role === 'root';
+    const curNameInput = $('#my-current-username');
+    if (curNameInput) curNameInput.value = currentUser.username;
     loadPasswordHistory();
     if (isAccountManager) loadUsers();
-    if ((currentUser.isInitialBoss || currentUser.isInitialAdmin) && currentUser.role === 'boss') checkRootBootstrapStatus();
+    if ((currentUser.isInitialFounder || currentUser.isInitialBoss || currentUser.isInitialAdmin) && currentUser.role === 'founder') checkRootBootstrapStatus();
   }
   if (page === 'audit' && canManage) {
     loadAuditLog(false);
@@ -480,6 +511,11 @@ async function api(path, options = {}) {
     } else showLogin();
     throw new Error(data.error || '登录已过期，请重新登录');
   }
+  if (response.status === 403 && data.code === 'must_change_password') {
+    if (currentUser) currentUser.mustChangePassword = true;
+    showForcePassword();
+    throw new Error(data.error || '首次登录或密码被重置后，必须先修改临时密码');
+  }
   if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`);
   return data;
 }
@@ -496,65 +532,6 @@ async function restoreSession() {
   }
 }
 const loginUsernameInput = $('#login-username');
-
-function setupLoginUsername(input) {
-  if (!input) return;
-
-  // Chromium on macOS keeps the ASCII input context of a revealed password
-  // field. Only prime an empty, hidden username before the form can be used.
-  // Never switch a populated field or the actual password control.
-  const macChromium = /Mac/.test(navigator.platform) && /\b(?:Chrome|Chromium)\//.test(navigator.userAgent);
-  if (macChromium && loginScreen.hidden && input.type === 'text' && !input.value) {
-    input.type = 'password';
-    input.type = 'text';
-  }
-
-  const alphanumeric = (value) => value.replace(/[^A-Za-z0-9]/g, '');
-  function insert(text) {
-    const { selectionStart: start, selectionEnd: end, value, maxLength } = input;
-    const available = maxLength - (value.length - (end - start));
-    if (!text || available <= 0) return;
-    input.setRangeText(text.slice(0, available), start, end, 'end');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-
-  // Some desktop IMEs report the first physical key as Process (229).
-  // Leave shortcuts, virtual keyboards and ongoing compositions to the browser.
-  input.addEventListener('keydown', (event) => {
-    if (!event.cancelable || event.defaultPrevented || event.isComposing ||
-        event.ctrlKey || event.altKey || event.metaKey ||
-        (event.key !== 'Process' && event.keyCode !== 229)) return;
-    const letter = /^Key([A-Z])$/.exec(event.code)?.[1];
-    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(event.code)?.[1];
-    if (!letter && (!digit || event.shiftKey)) return;
-    event.preventDefault();
-    const upper = event.shiftKey !== event.getModifierState('CapsLock');
-    insert(letter ? (upper ? letter : letter.toLowerCase()) : digit);
-  });
-
-  input.addEventListener('beforeinput', (event) => {
-    if (!event.cancelable || event.defaultPrevented || event.isComposing ||
-        !event.inputType.startsWith('insert') || typeof event.data !== 'string') return;
-    const clean = alphanumeric(event.data);
-    if (clean === event.data) return;
-    event.preventDefault();
-    insert(clean);
-  });
-
-  // IME commits, drag-and-drop and autofill may bypass cancelable beforeinput.
-  function sanitize() {
-    const { value, selectionStart, selectionEnd, selectionDirection, maxLength } = input;
-    const clean = alphanumeric(value).slice(0, maxLength);
-    if (value === clean) return;
-    const position = (offset) => alphanumeric(value.slice(0, offset)).length;
-    input.value = clean;
-    input.setSelectionRange(position(selectionStart), position(selectionEnd), selectionDirection);
-  }
-  input.addEventListener('input', sanitize);
-  input.addEventListener('compositionend', sanitize);
-  input.addEventListener('change', sanitize);
-}
-setupLoginUsername(loginUsernameInput);
 
 $('#login-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -577,6 +554,10 @@ $('#login-form')?.addEventListener('submit', async (event) => {
     csrfToken = data.csrf;
     lastInteractionAt = Date.now();
     $('#login-password').value = '';
+    if (currentUser?.mustChangePassword) {
+      showForcePassword();
+      return;
+    }
     const returnTo = takeReturnTo();
     if (returnTo && returnTo !== window.location.pathname) {
       window.location.replace(returnTo);
@@ -597,6 +578,67 @@ $('#logout-button')?.addEventListener('click', async () => {
   try { await api('/api/logout', { method: 'POST', body: '{}' }); } catch { /* always return to login */ }
   try { sessionStorage.removeItem('panel_return_to'); } catch { /* ignore */ }
   showLogin();
+});
+$('#force-logout-button')?.addEventListener('click', async () => {
+  try { await api('/api/logout', { method: 'POST', body: '{}' }); } catch { /* always return to login */ }
+  try { sessionStorage.removeItem('panel_return_to'); } catch { /* ignore */ }
+  showLogin();
+});
+$('#force-password-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const errBox = $('#force-password-error');
+  if (errBox) errBox.textContent = '';
+  const currentPassword = $('#force-current-password').value;
+  const newPassword = $('#force-new-password').value;
+  const confirmPassword = $('#force-confirm-password').value;
+  if (newPassword !== confirmPassword) {
+    if (errBox) errBox.textContent = window.panelI18n ? window.panelI18n.text('两次输入的密码不一致') : '两次输入的密码不一致';
+    return;
+  }
+  const btn = $('#force-password-submit');
+  if (btn) btn.disabled = true;
+  try {
+    const [proof, saltsInfo] = await Promise.all([
+      window.loginCrypto.provePassword(currentUser.username, currentPassword, api),
+      api('/api/password-history/salts').catch(() => ({ salts: [], iterations: 250000 })),
+    ]);
+    let result;
+    if (proof.legacy) {
+      result = await api('/api/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+        allow401: true,
+      });
+    } else {
+      const material = await window.loginCrypto.makeLoginMaterial(newPassword);
+      const priorVerifiersCheck = await window.loginCrypto.derivePriorVerifiers(
+        newPassword,
+        saltsInfo.salts || [],
+        saltsInfo.iterations || 250000,
+      );
+      result = await api('/api/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: proof.challengeId,
+          proof: proof.proof,
+          newLoginSalt: material.loginSalt,
+          newLoginVerifier: material.loginVerifier,
+          priorVerifiersCheck,
+        }),
+        allow401: true,
+      });
+    }
+    if (result?.csrf) csrfToken = result.csrf;
+    if (result?.user) currentUser = result.user;
+    else if (currentUser) currentUser.mustChangePassword = false;
+    event.target.reset();
+    showToast('密码已更新', { title: TOAST_SOURCE.password, type: 'success' });
+    showApp();
+  } catch (e) {
+    if (errBox) errBox.textContent = e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 });
 
 function setCollabSubmenuOpen(open) {
@@ -688,8 +730,35 @@ async function loadConfig() {
   renderWebhookCards();
   renderSecurityMode(data.dryRun);
   renderMessageLanguage(data.messageLanguage);
+  const settings = $('#bot-settings');
+  if (settings && canManageGlobalConfig()) {
+    settings.hidden = false;
+    const control = $('#receipt-debug');
+    control.checked = data.receiptDebug === true;
+    control.disabled = false;
+  }
   markConfigDirty(false);
 }
+
+$('#receipt-debug')?.addEventListener('change', async (event) => {
+  const control = event.currentTarget;
+  const previous = configData?.receiptDebug === true;
+  control.disabled = true;
+  try {
+    const result = await api('/api/receipt-debug', {
+      method: 'POST', body: JSON.stringify({ enabled: control.checked }),
+    });
+    if (!configData) return;
+    configData.receiptDebug = control.checked = result.enabled;
+    showToast(result.enabled ? '排错模式已开启，Bot 将发送 Discord 回执。' : '排错模式已关闭，Bot 不再发送 Discord 回执。',
+      { title: TOAST_SOURCE.servers, type: 'success' });
+  } catch (error) {
+    control.checked = previous;
+    showToast(error.message, { title: TOAST_SOURCE.servers, type: 'error' });
+  } finally {
+    control.disabled = false;
+  }
+});
 
 function renderSecurityMode(dryRun) {
   const pill = $('#dry-run-pill');
@@ -979,7 +1048,7 @@ function handleUserBadgeTap() {
   if (badgeClickCount >= 5) {
     badgeClickCount = 0;
     if (!canManageGlobalConfig()) {
-      showToast('仅 BOSS / Root 账户可调节安全模式。', { title: TOAST_SOURCE.security, type: 'error' });
+      showToast('仅 Founder / Root 账户可调节安全模式。', { title: TOAST_SOURCE.security, type: 'error' });
       return;
     }
     openSecurityModeChooser();
@@ -1093,24 +1162,24 @@ $('#webhook-cards')?.addEventListener('click', (event) => {
 $('#add-webhook')?.addEventListener('click', async () => {
   if (!canManageOperations()) return;
   let ownerUsername = currentUser?.username || '';
-  if (!isManagerUser()) {
+  if (!isOperatorUser()) {
     try {
       const routing = await api('/api/routing');
       const managers = routing.managers || [];
       if (!managers.length) {
         showToast(
-          isMiddleUser() ? '你名下暂无管理者，请先创建下属管理者再添加 Webhook。' : '暂无管理者账号，请先创建管理者再添加 Webhook。',
+          isMiddleUser() ? '你名下暂无 Operator，请先创建下属 Operator 再添加 Webhook。' : '暂无 Operator 账号，请先创建 Operator 再添加 Webhook。',
           { title: TOAST_SOURCE.webhooks, type: 'error' },
         );
         return;
       }
       const chosen = window.prompt(
-        `请输入负责管理者用户名（Webhook 名称将以该用户名为前缀）：\n${managers.map((m) => m.username).join(' / ')}`,
+        `请输入负责 Operator 用户名（Webhook 名称将以该用户名为前缀）：\n${managers.map((m) => m.username).join(' / ')}`,
         managers[0].username,
       );
       if (!chosen) return;
       const match = managers.find((m) => m.username.toLowerCase() === chosen.trim().toLowerCase());
-      if (!match) { showToast('该管理者不在你的作用域内。', { title: TOAST_SOURCE.webhooks, type: 'error' }); return; }
+      if (!match) { showToast('该 Operator 不在你的作用域内。', { title: TOAST_SOURCE.webhooks, type: 'error' }); return; }
       ownerUsername = match.username;
     } catch (e) { showToast(e.message, { title: TOAST_SOURCE.webhooks, type: 'error' }); return; }
   }
@@ -1285,8 +1354,13 @@ function renderHistory(animate = false) {
     meta.append(avatar, author);
     if (message.author.bot) { const bot = document.createElement('span'); bot.className = 'message-bot'; bot.textContent = 'BOT'; meta.append(bot); }
     const makeLabels = { processing: '处理中', pending: '待处理', not_mentioned: '未提及 Bot', bot_message: 'Bot 消息 · 仅归档', dry_run: 'dry-run · 未发送', empty_after_mention: '提及但无正文', no_enabled_targets: '无启用目标', not_attempted: '未尝试发送', sent: '已发送', partial_failure: '部分失败', failed: '发送失败', routing_conflict: '路由冲突 · 未转发', conflict_resolved: '冲突已处理', routing_error: '路由校验异常 · 已拦截', dedicated_target_unavailable: '专属目标未启用 · 已拦截' };
+    Object.assign(makeLabels, {
+      routing_unmatched: '未匹配路由，已停发', resend_queued: '等待补发', resend_sending: '正在补发',
+      resent: '已补发', resend_failed: '补发失败', resend_unknown: '补发结果未知，请核对 Make',
+      resend_blocked: '补发已拦截',
+    });
     const makeState = document.createElement('span');
-    if (['routing_conflict', 'conflict_resolved', 'dedicated_target_unavailable'].includes(message.makeStatus)) {
+    if (['routing_conflict', 'conflict_resolved', 'dedicated_target_unavailable', 'routing_unmatched', 'resend_blocked', 'resend_unknown'].includes(message.makeStatus)) {
       makeState.className = 'routing-status';
     } else {
       makeState.className = 'message-state';
@@ -1305,7 +1379,7 @@ function renderHistory(animate = false) {
     const time = document.createElement('time'); time.className = 'message-time'; time.dateTime = message.timestamp; time.textContent = new Date(message.timestamp).toLocaleString('zh-CN', { hour12: false }); meta.append(time);
     const content = document.createElement('div'); content.className = `message-content${message.content ? '' : ' empty'}`; content.textContent = message.contentDisplay || message.content || (message.attachments?.length ? '（无文字内容）' : '（空消息）');
     const detail = document.createElement('div'); detail.className = 'message-detail';
-    const receiptLabels = { sent: '已回执', failed: '回执失败', not_sent: '未回执', pending: '回执中' };
+    const receiptLabels = { disabled: '排错模式关闭', not_applicable: '无需回执', sent: '已回执', failed: '回执失败', not_sent: '未回执', pending: '回执中' };
     detail.textContent = `频道 / Thread ${message.channelId} · 消息 ${message.id} · ${receiptLabels[message.receiptStatus] || '回执状态未知'} · ${message.makeTargetCount || 0} 个目标${message.routingManager ? ` · 归属 ${message.routingManager}` : ''}`;
     if (message.conflictFlag && canManageOperations()) {
       const resolveLink = document.createElement('a');
@@ -1382,10 +1456,15 @@ const AUDIT_ACTION_LABELS = Object.freeze({
   'password.changed': '修改密码',
   'user.create': '创建账户',
   'user.update': '更新账户',
+  'user.rename': '修改用户名',
   'user.delete': '删除账户',
   'setup.complete': '初始化部署完成',
   'config.update': '更新 Bot 配置',
   'config.message_language': '更改消息语言',
+  'receipt_debug.enable': '开启 Discord 回执排错',
+  'receipt_debug.disable': '关闭 Discord 回执排错',
+  'routing.notice_read': '已读未匹配路由通知',
+  'routing.resend': '提交冲突消息补发',
   'security_mode.enable': '开启安全模式',
   'security_mode.disable': '关闭安全模式',
   'root_credential.created': '生成 Root 凭据',
@@ -1483,22 +1562,22 @@ function renderAccountCreateOptions() {
   const previousRole = roleSel.value;
   roleSel.replaceChildren();
   const roles = isBossUser()
-    ? [['manager', '管理者'], ['middle', '中层'], ['boss', 'BOSS']]
-    : [['manager', '管理者']];
+    ? [['operator', 'Operator'], ['manager', 'Manager']]
+    : [['operator', 'Operator']];
   for (const [value, label] of roles) {
     const opt = document.createElement('option');
     opt.value = value;
     opt.textContent = label;
     roleSel.append(opt);
   }
-  roleSel.value = roles.some(([value]) => value === previousRole) ? previousRole : 'manager';
+  roleSel.value = roles.some(([value]) => value === previousRole) ? previousRole : 'operator';
   roleSel.disabled = !isBossUser();
   if (supervisorSel) {
     const previousSupervisor = supervisorSel.value;
     supervisorSel.replaceChildren();
     const unassigned = document.createElement('option');
     unassigned.value = '';
-    unassigned.textContent = '未分配（仅 BOSS 可见）';
+    unassigned.textContent = '未分配（仅 Founder 可见）';
     supervisorSel.append(unassigned);
     for (const middle of accountMiddleManagers) {
       const opt = document.createElement('option');
@@ -1511,7 +1590,7 @@ function renderAccountCreateOptions() {
     }
   }
   if (supervisorWrap) {
-    supervisorWrap.hidden = !isBossUser() || roleSel.value !== 'manager';
+    supervisorWrap.hidden = !isBossUser() || roleSel.value !== 'operator';
   }
 }
 
@@ -1528,7 +1607,7 @@ function renderUserList() {
   const filtered = accountUsers.filter((user) => {
     if (roleFilter && user.role !== roleFilter) return false;
     if (!keyword) return true;
-    return [user.username, user.supervisorUsername, roleLabel(user.role)].filter(Boolean).join(' ').toLowerCase().includes(keyword);
+    return [user.username, user.id, user.supervisorUsername, roleLabel(user.role)].filter(Boolean).join(' ').toLowerCase().includes(keyword);
   });
   if (countEl) {
     countEl.textContent = (keyword || roleFilter)
@@ -1546,23 +1625,35 @@ function renderUserList() {
       const info = document.createElement('div');
       const name = document.createElement('strong'); name.textContent = user.username;
       const status = document.createElement('small');
-      status.textContent = user.disabled ? '已停用' : '可登录';
+      status.className = 'user-status-line';
+      const statusText = document.createElement('span');
+      statusText.textContent = user.disabled ? '已停用' : '可登录';
+      status.append(statusText);
+      if (user.id) {
+        const uidSpan = document.createElement('span');
+        uidSpan.className = 'user-id-inline';
+        uidSpan.dataset.noI18n = '';
+        uidSpan.textContent = ` (${user.id})`;
+        status.append(uidSpan);
+      }
       info.append(name, status);
-      if (user.role === 'manager') {
+      if (user.role === 'operator') {
         const supervisor = document.createElement('small');
         supervisor.textContent = user.supervisorUsername
-          ? `上级中层：${user.supervisorUsername}`
-          : '上级中层：未分配（仅 BOSS 可见）';
+          ? `上级 Manager：${user.supervisorUsername}`
+          : '上级 Manager：未分配（仅 Founder 可见）';
         info.append(supervisor);
       }
       const role = document.createElement('span'); role.className = 'role-tag'; role.textContent = roleLabel(user.role);
       const actions = document.createElement('div'); actions.className = 'user-actions';
-      if (user.username !== currentUser.username) {
-        if (isBossUser()) {
+      const isSelf = (currentUser.id && user.id) ? user.id === currentUser.id : user.username === currentUser.username;
+      if (!isSelf) {
+        const targetId = user.id || user.username;
+        if (isBossUser() && user.role !== 'founder') {
           const roleSel = document.createElement('select');
           roleSel.className = 'user-account-select';
           roleSel.setAttribute('aria-label', `${user.username} 的角色`);
-          for (const [value, label] of [['manager', '管理者'], ['middle', '中层'], ['boss', 'BOSS']]) {
+          for (const [value, label] of [['operator', 'Operator'], ['manager', 'Manager']]) {
             const opt = document.createElement('option');
             opt.value = value;
             opt.textContent = label;
@@ -1572,11 +1663,11 @@ function renderUserList() {
           roleSel.addEventListener('change', async () => {
             roleSel.disabled = true;
             try {
-              await api(`/api/users/${encodeURIComponent(user.username)}`, {
+              await api(`/api/users/${encodeURIComponent(targetId)}`, {
                 method: 'PATCH',
                 body: JSON.stringify({
                   role: roleSel.value,
-                  supervisorUsername: roleSel.value === 'manager' ? (user.supervisorUsername || null) : null,
+                  supervisorUsername: roleSel.value === 'operator' ? (user.supervisorUsername || null) : null,
                 }),
               });
               await loadUsers();
@@ -1588,10 +1679,10 @@ function renderUserList() {
             }
           });
           actions.append(roleSel);
-          if (user.role === 'manager') {
+          if (user.role === 'operator') {
             const supervisorSel = document.createElement('select');
             supervisorSel.className = 'user-account-select';
-            supervisorSel.setAttribute('aria-label', `${user.username} 的上级中层`);
+            supervisorSel.setAttribute('aria-label', `${user.username} 的上级 Manager`);
             const unassigned = document.createElement('option');
             unassigned.value = '';
             unassigned.textContent = '未分配';
@@ -1606,12 +1697,12 @@ function renderUserList() {
             supervisorSel.addEventListener('change', async () => {
               supervisorSel.disabled = true;
               try {
-                await api(`/api/users/${encodeURIComponent(user.username)}`, {
+                await api(`/api/users/${encodeURIComponent(targetId)}`, {
                   method: 'PATCH',
                   body: JSON.stringify({ supervisorUsername: supervisorSel.value || null }),
                 });
                 await loadUsers();
-                showToast('管理者上级中层已更新。', { title: TOAST_SOURCE.accounts, type: 'success' });
+                showToast('Operator 上级 Manager 已更新。', { title: TOAST_SOURCE.accounts, type: 'success' });
               } catch (e) {
                 supervisorSel.value = user.supervisorUsername || '';
                 supervisorSel.disabled = false;
@@ -1621,10 +1712,42 @@ function renderUserList() {
             actions.append(supervisorSel);
           }
         }
+        if (user.role !== 'founder') {
+          const renameBtn = document.createElement('button');
+          renameBtn.className = 'button subtle';
+          renameBtn.type = 'button';
+          renameBtn.textContent = '改名';
+          renameBtn.addEventListener('click', async () => {
+            const promptText = window.panelI18n
+              ? window.panelI18n.text(`请输入账户“${user.username}”的新用户名（2–64 位英文字母或数字）：`)
+              : `请输入账户“${user.username}”的新用户名（2–64 位英文字母或数字）：`;
+            const nextName = window.prompt(promptText, user.username);
+            if (nextName === null) return;
+            const trimmed = nextName.trim();
+            if (trimmed === user.username) return;
+            if (!/^[A-Za-z0-9]{2,64}$/.test(trimmed) || trimmed.toLowerCase() === 'root') {
+              showToast('用户名仅限 2–64 位英文字母或数字，不能使用 root', { title: TOAST_SOURCE.accounts, type: 'error' });
+              return;
+            }
+            renameBtn.disabled = true;
+            try {
+              await api(`/api/users/${encodeURIComponent(targetId)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ username: trimmed }),
+              });
+              await loadUsers();
+              showToast('用户名已更新。', { title: TOAST_SOURCE.accounts, type: 'success' });
+            } catch (e) {
+              renameBtn.disabled = false;
+              showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' });
+            }
+          });
+          actions.append(renameBtn);
+        }
         const toggle = document.createElement('button'); toggle.className = `button ${user.disabled ? 'secondary' : 'subtle'}`; toggle.textContent = user.disabled ? '启用' : '停用';
         toggle.addEventListener('click', async () => {
           try {
-            await api(`/api/users/${encodeURIComponent(user.username)}`, { method: 'PATCH', body: JSON.stringify({ disabled: !user.disabled }) });
+            await api(`/api/users/${encodeURIComponent(targetId)}`, { method: 'PATCH', body: JSON.stringify({ disabled: !user.disabled }) });
             await loadUsers();
             showToast(user.disabled ? '账户已启用' : '账户已停用', { title: TOAST_SOURCE.accounts, type: 'success' });
           } catch (e) { showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
@@ -1635,7 +1758,7 @@ function renderUserList() {
           if (!window.confirm(window.panelI18n.text(`确定删除账户“${user.username}”吗？该账户将无法再登录；此操作不可撤销，但不会删除消息历史。`))) return;
           remove.disabled = true;
           try {
-            await api(`/api/users/${encodeURIComponent(user.username)}`, { method: 'DELETE' });
+            await api(`/api/users/${encodeURIComponent(targetId)}`, { method: 'DELETE' });
             await loadUsers();
             showToast('账户已删除，消息历史未受影响。', { title: TOAST_SOURCE.accounts, type: 'success' });
           } catch (e) { remove.disabled = false; showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
@@ -1661,25 +1784,59 @@ async function loadUsers() {
 $('#refresh-users')?.addEventListener('click', loadUsers);
 $('#accounts-search')?.addEventListener('input', renderUserList);
 $('#accounts-role-filter')?.addEventListener('change', renderUserList);
+$('#rename-self-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = $('#my-new-username');
+  const nextName = input ? input.value : '';
+  if (!/^[A-Za-z0-9]{2,64}$/.test(nextName) || nextName.toLowerCase() === 'root') {
+    showToast('用户名仅限 2–64 位英文字母或数字，不能使用 root', { title: TOAST_SOURCE.accounts, type: 'error' });
+    return;
+  }
+  try {
+    const res = await api('/api/me/username', {
+      method: 'POST',
+      body: JSON.stringify({ username: nextName }),
+    });
+    if (res?.user) {
+      currentUser = res.user;
+      const badge = $('#user-badge');
+      if (badge) badge.textContent = currentUser.username;
+      const welcomeName = $('#welcome-name');
+      if (welcomeName) welcomeName.textContent = currentUser.username;
+      const curNameInput = $('#my-current-username');
+      if (curNameInput) curNameInput.value = currentUser.username;
+    }
+    if (input) input.value = '';
+    if (canManageAccounts()) await loadUsers();
+    showToast('用户名已更新。', { title: TOAST_SOURCE.accounts, type: 'success' });
+  } catch (e) {
+    showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' });
+  }
+});
 $('#add-user-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
+  const username = $('#new-username').value;
+  if (!/^[A-Za-z0-9]{2,64}$/.test(username) || username.toLowerCase() === 'root') {
+    showToast('用户名仅限 2–64 位英文字母或数字，不能使用 root', { title: TOAST_SOURCE.accounts, type: 'error' });
+    return;
+  }
   const password = $('#new-user-password').value;
   try {
     const material = await window.loginCrypto.makeLoginMaterial(password);
     const role = $('#new-user-role').value;
     await api('/api/users', { method: 'POST', body: JSON.stringify({
-      username: $('#new-username').value.trim(),
+      username,
       loginSalt: material.loginSalt,
       loginVerifier: material.loginVerifier,
       role,
-      supervisorUsername: role === 'manager'
+      supervisorUsername: role === 'operator'
         ? (isMiddleUser() ? currentUser.username : ($('#new-user-supervisor')?.value || null))
         : null,
     }) });
     event.target.reset();
     renderAccountCreateOptions();
     await loadUsers();
-    showToast('账户已创建。请通过安全渠道告知临时密码，并提醒用户首次登录后修改。', { title: TOAST_SOURCE.accounts, type: 'success' });
+    showToast('账户已创建。请通过安全渠道告知临时密码，用户首次登录后必须修改。', { title: TOAST_SOURCE.accounts, type: 'success' });
   } catch (e) { showToast(e.message, { title: TOAST_SOURCE.accounts, type: 'error' }); }
 });
 $('#password-form')?.addEventListener('submit', async (event) => {
@@ -1753,12 +1910,12 @@ function renderRoutingSelectors() {
 
   if (scopePill) {
     scopePill.textContent = boss
-      ? 'BOSS 全局视角'
-      : routingData.viewerRole === 'middle'
-        ? `中层视角 · ${routingData.viewerUsername}`
-        : `管理者视角 · ${routingData.viewerUsername}`;
+      ? 'Founder 全局视角'
+      : routingData.viewerRole === 'manager'
+        ? `Manager 视角 · ${routingData.viewerUsername}`
+        : `Operator 视角 · ${routingData.viewerUsername}`;
   }
-  const showManagerSelectors = boss || routingData.viewerRole === 'middle';
+  const showManagerSelectors = boss || routingData.viewerRole === 'manager';
   if (defaultWrap) defaultWrap.hidden = !showManagerSelectors;
   if (routeMgrWrap) routeMgrWrap.hidden = !showManagerSelectors;
 
@@ -1769,7 +1926,7 @@ function renderRoutingSelectors() {
     if (!managers.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '暂无可选管理者';
+      opt.textContent = '暂无可选 Operator';
       sel.append(opt);
       sel.value = '';
       return;
@@ -1794,7 +1951,7 @@ function renderRoutingSelectors() {
     for (const w of routingData.webhookTargets || []) {
       const opt = document.createElement('option');
       opt.value = w.id;
-      opt.textContent = `${w.name}${w.ownerUsername ? `（负责管理者：${w.ownerUsername}）` : ''}${w.enabled ? '' : '（未启用）'}`;
+      opt.textContent = `${w.name}${w.ownerUsername ? `（负责 Operator：${w.ownerUsername}）` : ''}${w.enabled ? '' : '（未启用）'}`;
       whSel.append(opt);
     }
     if (prev) whSel.value = prev;
@@ -1805,7 +1962,6 @@ function renderRoutingMetrics() {
   if (!routingData) return;
   const routes = routingData.routes || [];
   const conflictUsers = routingData.conflictUsers || [];
-  const conflictMsgs = routingData.conflictMessages || [];
   const alerts = routingData.dedicatedTargetAlerts || [];
 
   const setNum = (id, value) => {
@@ -1814,7 +1970,7 @@ function renderRoutingMetrics() {
   };
   setNum('#routing-stat-total', routes.length);
   setNum('#routing-stat-conflict-users', conflictUsers.length);
-  setNum('#routing-stat-conflict-msgs', conflictMsgs.length);
+  setNum('#routing-stat-conflict-msgs', routingData.inboxPages.pending.count);
   setNum('#routing-stat-alerts', alerts.length);
 }
 
@@ -1847,7 +2003,7 @@ function renderDedicatedTargetAlerts() {
     author.textContent = msg.displayName || msg.volunteerName || '未知志愿者';
     const mgr = document.createElement('span');
     mgr.className = 'routing-status';
-    mgr.textContent = `负责管理者：${msg.routingManager || '未分配'}`;
+    mgr.textContent = `负责 Operator：${msg.routingManager || '未分配'}`;
     const time = document.createElement('time');
     time.className = 'message-time';
     time.textContent = formatAuditTime(msg.timestamp);
@@ -1856,123 +2012,6 @@ function renderDedicatedTargetAlerts() {
     body.className = 'conflict-card-content';
     body.textContent = msg.contentDisplay || msg.content || '（空消息）';
     card.append(head, body);
-    frag.append(card);
-  }
-  root.append(frag);
-}
-
-function renderConflictMessages() {
-  const root = $('#conflict-message-list');
-  const pill = $('#conflict-msg-count-pill');
-  const card = $('#conflict-messages-card');
-  if (!root || !routingData) return;
-  const list = routingData.conflictMessages || [];
-  if (card) card.classList.toggle('is-clear', !list.length);
-  if (pill) {
-    pill.hidden = !list.length;
-    pill.textContent = `${list.length} 条待确认`;
-  }
-  root.replaceChildren();
-  if (!list.length) {
-    root.innerHTML = '<div class="routing-clear-state">暂无待处理冲突消息</div>';
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  for (const msg of list) {
-    const card = document.createElement('article');
-    card.className = 'conflict-card';
-    const head = document.createElement('div');
-    head.className = 'conflict-card-head';
-    const warn = document.createElement('span');
-    warn.className = 'routing-status';
-    warn.textContent = '冲突未转发';
-    const author = document.createElement('strong');
-    author.textContent = `${msg.displayName} (UserID: ${msg.userId})`;
-    const mgrInfo = document.createElement('span');
-    mgrInfo.className = 'routing-status';
-    mgrInfo.textContent = `涉及管理者：${(msg.conflictManagers || []).join(' / ') || '多位管理者'}`;
-    const time = document.createElement('time');
-    time.className = 'message-time';
-    time.textContent = formatAuditTime(msg.timestamp);
-    head.append(warn, author, mgrInfo, time);
-
-    const body = document.createElement('div');
-    body.className = 'conflict-card-content';
-    body.textContent = msg.contentDisplay || msg.content || '（空消息）';
-
-    const bar = document.createElement('div');
-    bar.className = 'conflict-resolve-bar';
-    const hint = document.createElement('span');
-    hint.className = 'field-hint';
-    hint.textContent = `消息 ID: ${msg.id} · 频道: ${msg.channelId}`;
-
-    const controls = document.createElement('div');
-    controls.className = 'conflict-resolve-controls';
-    const sel = document.createElement('select');
-    const bossViewer = Boolean(routingData.isBoss);
-    const viewerLower = String(routingData.viewerUsername || '').toLowerCase();
-    const scopedManagers = new Set((routingData.managers || []).map((m) => String(m.username).toLowerCase()));
-    const rawCandidates = (msg.conflictManagers && msg.conflictManagers.length)
-      ? msg.conflictManagers
-      : (routingData.managers || []).map((m) => m.username);
-    const allCandidatesInScope = rawCandidates.every((m) => scopedManagers.has(String(m).toLowerCase()));
-    let candidates = rawCandidates;
-    let canResolve = bossViewer;
-    if (routingData.viewerRole === 'manager') {
-      // A manager may yield to a peer, but may not claim contested ownership.
-      candidates = rawCandidates.filter((m) => String(m).toLowerCase() !== viewerLower);
-      canResolve = candidates.length > 0;
-    } else if (routingData.viewerRole === 'middle') {
-      // A middle may decide only conflicts wholly inside their branch.
-      canResolve = allCandidatesInScope;
-      if (!canResolve) candidates = [];
-    }
-    for (const mgr of candidates) {
-      const opt = document.createElement('option');
-      opt.value = mgr;
-      opt.textContent = `归属：${mgr}`;
-      sel.append(opt);
-    }
-    const syncLabel = document.createElement('label');
-    syncLabel.className = 'toggle';
-    const syncCheck = document.createElement('input');
-    syncCheck.type = 'checkbox';
-    syncCheck.checked = true;
-    const syncText = document.createElement('span');
-    syncText.textContent = '同步清理重复路由';
-    syncLabel.append(syncCheck, syncText);
-
-    const btn = document.createElement('button');
-    btn.className = 'button primary';
-    btn.type = 'button';
-    btn.textContent = canResolve ? '确认归属' : '跨中层冲突 · 仅 BOSS 可处理';
-    btn.disabled = !canResolve;
-    sel.disabled = !canResolve;
-    syncCheck.disabled = !canResolve;
-    sel.hidden = !canResolve;
-    syncLabel.hidden = !canResolve;
-    btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      try {
-        await api('/api/routing/resolve', {
-          method: 'POST',
-          body: JSON.stringify({
-            userId: msg.userId,
-            messageId: msg.id,
-            targetManager: sel.value,
-            resolveRouting: syncCheck.checked,
-          }),
-        });
-        showToast(`已确认归属给 ${sel.value}，冲突标记已解除。`, { title: TOAST_SOURCE.routing, type: 'success' });
-        await loadRouting();
-      } catch (e) {
-        btn.disabled = false;
-        showToast(e.message, { title: TOAST_SOURCE.routing, type: 'error' });
-      }
-    });
-    controls.append(sel, syncLabel, btn);
-    bar.append(hint, controls);
-    card.append(head, body, bar);
     frag.append(card);
   }
   root.append(frag);
@@ -2049,7 +2088,7 @@ function renderRoutingList() {
       resolveBtn.type = 'button';
       resolveBtn.textContent = `归属给 ${r.managerUsername}`;
       resolveBtn.addEventListener('click', async () => {
-        const confirmPrompt = `确认将 UserID ${r.userId} 唯一归属给管理者“${r.managerUsername}”，并移除其他冲突名单中的该 UserID？`;
+        const confirmPrompt = `确认将 UserID ${r.userId} 唯一归属给 Operator“${r.managerUsername}”，并移除其他冲突名单中的该 UserID？`;
         if (!window.confirm(window.panelI18n ? window.panelI18n.text(confirmPrompt) : confirmPrompt)) return;
         resolveBtn.disabled = true;
         try {
@@ -2091,13 +2130,18 @@ function renderRoutingList() {
   root.append(frag);
 }
 
-async function loadRouting() {
+let routingRequest = 0;
+async function loadRouting(page) {
   if (!canManageOperations()) return;
+  const actor = currentUser;
+  const request = ++routingRequest;
   try {
-    routingData = await api('/api/routing');
+    const next = await api(routingInbox.listUrl(page));
+    if (request !== routingRequest || !actor || actor !== currentUser) return;
+    routingData = next;
     renderRoutingSelectors();
     renderRoutingMetrics();
-    renderConflictMessages();
+    routingInbox.render(routingData);
     renderDedicatedTargetAlerts();
     renderRoutingList();
   } catch (e) {
@@ -2160,7 +2204,10 @@ function setupRoutingExpansion() {
 }
 setupRoutingExpansion();
 
-$('#refresh-routing')?.addEventListener('click', loadRouting);
+$('#refresh-routing')?.addEventListener('click', () => {
+  routingInbox.checkNotices();
+  loadRouting();
+});
 $('#routing-search')?.addEventListener('input', renderRoutingList);
 $('#routing-only-conflicts')?.addEventListener('change', renderRoutingList);
 
@@ -2168,8 +2215,8 @@ let importPreviewState = null;
 
 function importFieldLabel(field) {
   return {
-    volunteerName: '志愿者', userId: 'UserID', manager: '管理者',
-    middle: '中层', webhookTargetId: 'Make 目标 ID', note: '备注',
+    volunteerName: '志愿者', userId: 'UserID', manager: 'Operator',
+    middle: 'Manager', webhookTargetId: 'Make 目标 ID', note: '备注',
   }[field] || field;
 }
 
@@ -2243,12 +2290,12 @@ function renderImportPreview(data, filePayload) {
   summary.className = 'field-hint';
   const d = data.diff || {};
   summary.textContent = `共 ${data.summary.total} 行：自动匹配 ${data.summary.matched}，同名待确认 ${data.summary.ambiguous}，匹配不到 ${data.summary.unmatched}，问题行 ${data.summary.invalid}。`
-    + `已匹配的记录中，新增 ${(d.added || []).length}，换管理者 ${(d.managerChanged || []).length}，更换目标 ${d.targetChanged || 0}，不变 ${d.unchanged || 0}。`
+    + `已匹配的记录中，新增 ${(d.added || []).length}，换 Operator ${(d.managerChanged || []).length}，更换目标 ${d.targetChanged || 0}，不变 ${d.unchanged || 0}。`
     + (data.memberDirectorySize ? '' : '成员目录为空：Bot 尚未同步服务器成员，名字匹配不到人，可手动填 UserID。');
   root.append(summary);
   const targetHint = document.createElement('p');
   targetHint.className = 'field-hint';
-  targetHint.textContent = '同一志愿者和管理者已有专属目标时，缺少目标列或留空会保留原目标。';
+  targetHint.textContent = '同一志愿者和 Operator 已有专属目标时，缺少目标列或留空会保留原目标。';
   root.append(targetHint);
 
   const pendingNumbers = new Set(data.pendingRowNumbers || []);
@@ -2268,8 +2315,8 @@ function renderImportPreview(data, filePayload) {
       + (row.status === 'ambiguous' ? ' — 服务器里有多个同名成员，请选是哪个人' : '')
       + (row.status === 'unmatched' ? ' — 服务器成员里匹配不到，请填 UserID 或跳过' : '')
       + (row.status === 'invalid' ? ' — 缺少姓名与 UserID' : '')
-      + (row.needsManagerChoice ? ` — 管理者“${row.managerCell || '（空）'}”未对上面板账号，请指定` : '')
-      + (row.needsSupervisorChoice ? ` — 中层“${row.middleCell}”未对上面板账号，请指定上级` : '');
+      + (row.needsManagerChoice ? ` — Operator“${row.managerCell || '（空）'}”未对上面板账号，请指定` : '')
+      + (row.needsSupervisorChoice ? ` — Manager“${row.middleCell}”未对上面板账号，请指定上级` : '');
     card.append(title);
 
     const inputs = { row, card };
@@ -2296,7 +2343,7 @@ function renderImportPreview(data, filePayload) {
       inputs.manualUserId = input;
     }
     const managerLabel = document.createElement('label');
-    managerLabel.textContent = '管理者是谁';
+    managerLabel.textContent = 'Operator 是谁';
     const managerSel = document.createElement('select');
     for (const m of data.managers || []) {
       const opt = document.createElement('option');
@@ -2309,18 +2356,18 @@ function renderImportPreview(data, filePayload) {
     inputs.managerSel = managerSel;
 
     const middleLabel = document.createElement('label');
-    middleLabel.textContent = '上级中层';
+    middleLabel.textContent = '上级 Manager';
     const middleSel = document.createElement('select');
     const middles = [...(data.middles || [])];
-    // Managers may confirm their existing supervisor but cannot reassign one.
-    if (isManagerUser() && row.needsSupervisorChoice && !middles.length) {
+    // Operators may confirm their existing supervisor but cannot reassign one.
+    if (isOperatorUser() && row.needsSupervisorChoice && !middles.length) {
       const own = data.managers?.find((m) => m.username === row.managerUsername);
       if (own?.supervisorUsername) middles.push({ username: own.supervisorUsername });
     }
     const noneOpt = document.createElement('option');
     noneOpt.value = '';
     noneOpt.textContent = row.needsSupervisorChoice
-      ? (middles.length ? '请选择上级中层' : '没有可选的上级中层，请跳过此行')
+      ? (middles.length ? '请选择上级 Manager' : '没有可选的上级 Manager，请跳过此行')
       : '（不变更）';
     middleSel.append(noneOpt);
     for (const m of middles) {
@@ -2394,7 +2441,7 @@ function renderImportPreview(data, filePayload) {
       const resolution = { skip: inputs.skip.checked };
       if (!resolution.skip && inputs.row.needsSupervisorChoice && !inputs.middleSel.value) {
         inputs.middleSel.focus();
-        showToast(`第 ${rowNumber} 行：请选择上级中层或跳过此行`, { title: TOAST_SOURCE.routing, type: 'error' });
+        showToast(`第 ${rowNumber} 行：请选择上级 Manager 或跳过此行`, { title: TOAST_SOURCE.routing, type: 'error' });
         return;
       }
       resolution.userId = selectedUserId(inputs);
@@ -2414,7 +2461,7 @@ function renderImportPreview(data, filePayload) {
       });
       const msg = `导入完成：写入 ${result.imported} 条，跳过 ${result.skipped} 条`
         + (result.removed ? `，移除 ${result.removed} 条` : '')
-        + (result.supervisorChanges?.length ? `，更新 ${result.supervisorChanges.length} 位管理者的上级` : '') + '。';
+        + (result.supervisorChanges?.length ? `，更新 ${result.supervisorChanges.length} 位 Operator 的上级` : '') + '。';
       showToast(msg, { title: TOAST_SOURCE.routing, type: 'success' });
       const summaryEl = $('#routing-import-summary');
       if (summaryEl) summaryEl.textContent = msg;
@@ -2463,8 +2510,8 @@ $('#routing-import-form')?.addEventListener('submit', async (event) => {
 $('#routing-add-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const selectedManager = $('#route-manager-select')?.value || '';
-  if (!isManagerUser() && !selectedManager) {
-    showToast('暂无可选管理者，请先创建并分配管理者账号。', { title: TOAST_SOURCE.routing, type: 'error' });
+  if (!isOperatorUser() && !selectedManager) {
+    showToast('暂无可选 Operator，请先创建并分配 Operator 账号。', { title: TOAST_SOURCE.routing, type: 'error' });
     return;
   }
   try {
@@ -2473,7 +2520,7 @@ $('#routing-add-form')?.addEventListener('submit', async (event) => {
       body: JSON.stringify({
         userId: $('#route-user-id').value.trim(),
         volunteerName: $('#route-volunteer-name').value.trim(),
-        managerUsername: isManagerUser() ? currentUser.username : selectedManager,
+        managerUsername: isOperatorUser() ? currentUser.username : selectedManager,
         webhookTargetId: $('#route-webhook-select')?.value || '',
       }),
     });
@@ -2481,7 +2528,7 @@ $('#routing-add-form')?.addEventListener('submit', async (event) => {
     showToast('志愿者路由已保存。', { title: TOAST_SOURCE.routing, type: 'success' });
     if (result.conflict) {
       showToast(
-        `检测到跨管理者冲突：${result.conflictReason || 'USERID同时存在于两个管理者的名单当中，需要进一步确认是谁的'}`,
+        `检测到跨 Operator 冲突：${result.conflictReason || 'USERID同时存在于两个 Operator 的名单当中，需要进一步确认是谁的'}`,
         { title: TOAST_SOURCE.routing, type: 'neutral' },
       );
     }

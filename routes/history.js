@@ -3,10 +3,10 @@ const { HttpError, json } = require('../lib/http-util');
 const { getHistoryDb, readConfig, readUsers, isSnowflake } = require('../lib/store');
 const { requireSession } = require('../lib/session');
 const {
-  isBossRole,
-  isMiddleRole,
+  isFounderRole,
   isManagerRole,
-  managerScopeKeys,
+  isOperatorRole,
+  operatorScopeKeys,
   canAccessChannel,
 } = require('../lib/access-policy');
 const { memberMapByUserId, displayNameOf, resolveMentionsForDisplay } = require('../lib/member-directory');
@@ -29,10 +29,10 @@ function decodeHistoryCursor(cursor) {
 }
 
 function buildRoleScopeSql(session, users) {
-  if (isBossRole(session.role)) {
+  if (isFounderRole(session.role)) {
     return { clause: '', params: [] };
   }
-  const scope = [...(managerScopeKeys(session, users) || [])];
+  const scope = [...(operatorScopeKeys(session, users) || [])];
   if (scope.length === 0) {
     return { clause: ' AND 1 = 0', params: [] };
   }
@@ -57,7 +57,7 @@ function buildRoleScopeSql(session, users) {
 async function routeHistory(method, pathname, req, res, url) {
   if (!pathname.startsWith('/api/history')) return false;
   const session = await requireSession(req);
-  if (!isBossRole(session.role) && !isMiddleRole(session.role) && !isManagerRole(session.role)) {
+  if (!isFounderRole(session.role) && !isManagerRole(session.role) && !isOperatorRole(session.role)) {
     throw new HttpError(403, '当前账户无权查询消息历史');
   }
   const historyDb = getHistoryDb();

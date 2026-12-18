@@ -4284,7 +4284,7 @@ body.roster-expanded .routing-list { max-height: none; min-height: 110px; }
   }
 }
 
-#login-username {
+#login-username, #setup-admin-username, #new-username {
   ime-mode: disabled;
 }
 
@@ -4324,4 +4324,102 @@ body.roster-expanded .routing-list { max-height: none; min-height: 110px; }
   .save-row.is-dirty {
     display: none;
   }
+}
+
+/* Review an individual volunteer's messages without scrolling past the controls. */
+#conflict-messages-card .card-heading { flex-wrap: wrap; gap: 10px; padding-bottom: 14px; margin-bottom: 16px; }
+#conflict-message-list { max-height: clamp(410px, 58dvh, 760px); overscroll-behavior: contain; }
+.inbox-group, .unmatched-item { min-width: 0; }
+.inbox-group + .inbox-group, .unmatched-item + .unmatched-item { border-top: 1px solid var(--line-strong); padding-top: 20px; margin-top: 8px; }
+.inbox-person, .inbox-owners, .inbox-pick, .inbox-actions, .inbox-assignment, .inbox-total, .receipt-settings {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.inbox-person { font-size: 14px; overflow-wrap: anywhere; }
+.inbox-person strong { font-size: 15px; }
+.inbox-person .inbox-pick, .inbox-person .message-time { margin-left: auto; }
+.inbox-owners, .inbox-note, .inbox-id, .inbox-pick, .inbox-total { font-size: 13px; line-height: 1.55; color: var(--muted); }
+.inbox-owners { margin-top: 4px; gap: 8px; overflow-wrap: anywhere; }
+.inbox-owners span + span { color: var(--ink-secondary); }
+.inbox-id { font: 12px var(--font-mono); }
+.inbox-total { margin-right: auto; gap: 5px; font-variant-numeric: tabular-nums; }
+.inbox-total strong { font-weight: 600; color: var(--ink); }
+.inbox-pick { gap: 8px; cursor: pointer; font-weight: 400; margin-bottom: 0; }
+.inbox-messages { max-height: clamp(186px, 29dvh, 380px); overflow: auto; margin-top: 12px; border-block: 1px solid var(--line); }
+.inbox-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 10px 12px;
+  padding: 11px 9px; cursor: pointer; margin: 0; font-weight: 400;
+}
+.inbox-row + .inbox-row { border-top: 1px solid var(--line); }
+.inbox-row:hover { background: var(--panel-hover); }
+.inbox-row:has(input:checked) { background: var(--accent-soft); }
+.inbox-row .message-time { color: var(--muted); font: 11px/20px var(--font-mono); margin: 0; white-space: nowrap; }
+.inbox-copy { display: grid; gap: 4px; min-width: 0; }
+.inbox-body { color: var(--ink); font-weight: 400; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.inbox-msg-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font: 11px/1.4 var(--font-mono); overflow-wrap: anywhere; }
+input.inbox-check[type="checkbox"] {
+  appearance: auto; margin: 0; width: 16px; min-width: 16px; height: 16px; min-height: 16px;
+  padding: 0; cursor: pointer; accent-color: var(--accent);
+}
+.inbox-row input.inbox-check { margin-top: 3px; }
+input.inbox-check[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.inbox-assignment { margin-top: 14px; gap: 10px 16px; }
+.inbox-select { min-width: 110px; max-width: 100%; color: var(--ink); background: var(--input-bg); border: 1px solid var(--line-strong); padding: 0 10px; border-radius: 8px; height: 36px; font-size: 13px; }
+.inbox-assignment .inbox-select:last-child { margin-left: auto; max-width: min(238px, 100%); }
+.inbox-actions { margin-top: 12px; gap: 8px; justify-content: flex-end; }
+.inbox-actions .button { min-height: 36px; padding: 6px 14px; font-size: 13px; }
+.inbox-note { margin: 0 0 12px; }
+.inbox-reason { margin: 10px 0 0; }
+.unmatched-item .inbox-body { margin: 8px 0; }
+.notice-link { display: inline-block; margin-top: 8px; font-size: 13px; color: var(--ink); text-decoration: underline; }
+#resend-confirmation { max-width: min(480px, calc(100vw - 28px)); max-height: 86dvh; overflow: auto; }
+#resend-confirmation h2 { font-size: 19px; margin: 0; }
+.resend-summary { display: grid; grid-template-columns: auto 1fr; gap: 8px 20px; margin: 0; font-size: 14px; }
+.resend-summary dt { color: var(--muted); }
+.resend-summary dd { margin: 0; overflow-wrap: anywhere; text-align: end; }
+#resend-preview { overflow: auto; max-height: 28dvh; border-block: 1px solid var(--line); }
+#resend-preview p { margin: 0; padding-block: 10px; }
+#resend-preview p + p { border-top: 1px solid var(--line); }
+#resend-confirmation .inbox-note { margin: 0; }
+#bot-settings { display: flex; justify-content: space-between; gap: 14px 24px; }
+#bot-settings > div { flex: 1 1 260px; }
+#bot-settings h3 { margin: 0 0 6px; font-size: 16px; }
+#bot-settings p { color: var(--muted); font-size: 14px; line-height: 1.55; margin: 0; }
+#bot-settings .toggle { flex-shrink: 0; }
+@media (max-width: 720px) {
+  #conflict-messages-card .inbox-tabs { margin-left: 0; }
+  .inbox-row { grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 10px 6px; }
+  .inbox-row .message-time { grid-column: 2; }
+  .inbox-person .inbox-pick { margin-left: 0; }
+  .inbox-msg-meta { font-size: 10px; }
+  .inbox-actions .button, .inbox-select { min-height: 42px; }
+  .inbox-select { font-size: 16px; }
+  .inbox-assignment .inbox-select:last-child { margin-left: 0; }
+  .inbox-actions .inbox-total { width: 100%; }
+  .inbox-actions .button { flex: 1; }
+  .inbox-actions { align-items: stretch; }
+  .inbox-pick { min-height: 32px; }
+}
+
+.user-status-line {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.user-id-inline {
+  color: var(--muted);
+  opacity: 0.72;
+  font-family: var(--mono);
+  font-size: 0.9em;
+  font-weight: 400;
+  word-break: break-all;
+}
+
+.force-password-card {
+  grid-template-columns: 1fr;
+  max-width: 480px;
+}
+
+.force-password-main {
+  padding: 32px;
 }

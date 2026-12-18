@@ -9,11 +9,13 @@ const {
   panelConfigPath,
   historyDbPath,
   loadConfig,
+  readOutboundConfig,
   createConfigReloader,
 } = require('./bot/config');
 const { createHistoryStore } = require('./bot/history-store');
 const { createMessageHandler } = require('./bot/message-handler');
 const { createMemberSync } = require('./bot/member-sync');
+const { createResendWorker } = require('./bot/conflict-resend');
 
 const token = process.env.DISCORD_TOKEN?.trim();
 const fallbackGuildId = process.env.DISCORD_GUILD_ID?.trim();
@@ -42,6 +44,8 @@ const client = new Client({
 });
 
 const { db: historyDb, persistHistory, lookupRouting } = createHistoryStore(historyDbPath);
+const drainResends = createResendWorker({ db: historyDb, lookupRouting });
+let resendTimer = null;
 let liveConfig = loadConfig();
 
 const memberSync = createMemberSync({
@@ -54,6 +58,7 @@ const memberSync = createMemberSync({
 
 const handleMessage = createMessageHandler({
   getLiveConfig: () => liveConfig,
+  getOutboundConfig: readOutboundConfig,
   persistHistory,
   getBotUserId: () => client.user.id,
   lookupRouting,
@@ -82,6 +87,12 @@ const MEMBER_SYNC_INTERVAL_MS = 15 * 60 * 1000;
 let memberSyncTimer = null;
 
 client.once(Events.ClientReady, (readyClient) => {
+  const checkResends = () => drainResends().catch((error) => {
+    console.error('[routing] Could not check manual resends', { code: error?.code });
+  });
+  checkResends();
+  resendTimer = setInterval(checkResends, 2000);
+  resendTimer.unref?.();
   memberSync.syncAll(readyClient).catch(() => {});
   memberSyncTimer = setInterval(() => {
     memberSync.syncAll(readyClient).catch(() => {});
@@ -118,6 +129,7 @@ function shutdown(signal) {
   console.info(`[shutdown] Received ${signal}; closing Discord Gateway`);
   fs.unwatchFile(panelConfigPath, reloadConfig);
   if (memberSyncTimer) clearInterval(memberSyncTimer);
+  if (resendTimer) clearInterval(resendTimer);
   historyDb.close();
   client.destroy();
   process.exit(0);

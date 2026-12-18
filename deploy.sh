@@ -14,9 +14,24 @@ NODE_BIN="${NODE_BIN:-}"
 PUBLIC_PORT="${PUBLIC_PORT:-80}"
 PANEL_PORT="${PANEL_PORT:-3000}"
 
+source "$APP_SRC/tools/panel-cli.sh"
+cli_intro 'Server deployment'
+ASSUME_YES=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes|-y) ASSUME_YES=1 ;;
+    --help|-h)
+      cli_note 'Usage: sudo bash deploy.sh [--yes]'
+      cli_note 'Install the panel, Bot, systemd units and Nginx site on Ubuntu.'
+      cli_note 'Use upgrade.sh for an existing installation.'
+      cli_note 'Use --yes to confirm the deployment plan in advance.'
+      exit 0 ;;
+    *) cli_fail "Unknown option: $arg (see --help)" ;;
+  esac
+done
+
 if [[ $EUID -ne 0 ]]; then
-  echo "Please run as root: sudo bash deploy.sh" >&2
-  exit 1
+  cli_fail 'Run as root: sudo bash deploy.sh'
 fi
 
 if [[ -z "$NODE_BIN" ]]; then
@@ -25,19 +40,27 @@ if [[ -z "$NODE_BIN" ]]; then
   elif [[ -x /opt/nodejs/24.21.0/bin/node ]]; then
     NODE_BIN=/opt/nodejs/24.21.0/bin/node
   else
-    echo "Node.js not found. Install Node 22+ first, e.g.:" >&2
-    echo "  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs" >&2
-    exit 1
+    cli_fail 'Install Node.js 24 and npm before deploying.'
   fi
 fi
-echo "Using node: $NODE_BIN ($($NODE_BIN -v))"
+cli_step 'Review the installation'
+cli_field 'Node' "$NODE_BIN ($("$NODE_BIN" -v))"
+cli_field 'Panel' "$APP_ROOT"
+cli_field 'Bot' "$BOT_ROOT"
+cli_field 'State' "$STATE_DIR"
+cli_field 'Nginx' "Port $PUBLIC_PORT to 127.0.0.1:$PANEL_PORT"
+cli_note 'This replaces application files and service settings, then restarts both services.'
+cli_note 'An active UFW firewall will allow OpenSSH and the public port.'
+if (( ! ASSUME_YES )); then
+  cli_confirm 'Deploy the panel and Bot?' || cli_fail 'Deployment cancelled.'
+fi
 
-echo "==> Ensuring packages (rsync, nginx)"
+cli_step "Ensuring packages (rsync, nginx)"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null
 apt-get install -y rsync nginx >/dev/null
 
-echo "==> Creating users/groups"
+cli_step "Creating users/groups"
 getent group discordconfig >/dev/null || groupadd --system discordconfig
 id -u discordpanel >/dev/null 2>&1 \
   || useradd --system --gid discordconfig --home /var/lib/discord-panel --shell /usr/sbin/nologin discordpanel
@@ -45,7 +68,7 @@ id -u discordbot >/dev/null 2>&1 \
   || useradd --system --home /opt/discord-bot --shell /usr/sbin/nologin discordbot
 usermod -aG discordconfig discordbot
 
-echo "==> Creating directories"
+cli_step "Creating directories"
 mkdir -p "$APP_ROOT" "$BOT_ROOT" "$STATE_DIR/private" "$STATE_DIR/shared"
 chown -R discordpanel:discordconfig "$STATE_DIR"
 # SEC-15: shared/ is group-writable + setgid so panel and bot can both use the SQLite WAL files
@@ -54,7 +77,7 @@ chmod 2770 "$STATE_DIR/shared"
 find "$STATE_DIR/shared" -type d -exec chmod 2770 {} +
 find "$STATE_DIR/shared" -type f -links 1 -exec chmod 0660 {} +
 
-echo "==> Copying panel application"
+cli_step "Copying panel application"
 rsync -a --delete \
   --exclude node_modules \
   --exclude '.git' \
@@ -81,7 +104,7 @@ chown -R root:discordconfig "$APP_ROOT"
 chmod -R o-rwx "$APP_ROOT"
 chmod -R g-w "$APP_ROOT"
 
-echo "==> Copying bot entry"
+cli_step "Copying bot entry"
 cp "$APP_SRC/bot-index.js" "$BOT_ROOT/index.js"
 cp "$APP_SRC/package.json" "$BOT_ROOT/package.json"
 cp "$APP_SRC/package-lock.json" "$BOT_ROOT/package-lock.json"
@@ -104,13 +127,13 @@ run_npm_ci() {
   )
 }
 
-echo "==> Installing dependencies (panel + bot)"
+cli_step "Installing dependencies (panel + bot)"
 run_npm_ci "$APP_ROOT"
 run_npm_ci "$BOT_ROOT"
 chown -R root:discordbot "$BOT_ROOT"
 chmod -R g-w,o-rwx "$BOT_ROOT"
 
-echo "==> Writing systemd units"
+cli_step "Writing systemd units"
 cat > /etc/systemd/system/discord-panel.service <<EOF
 [Unit]
 Description=Discord Volunteer Control Panel
@@ -208,12 +231,12 @@ DISCORD_TEST_CHANNEL_ID=${DISCORD_TEST_CHANNEL_ID:-replace-me}
 DRY_RUN=true
 EOF
   )
-  echo "    wrote /etc/discord-bot.env — fill Discord token / IDs, then: sudo systemctl restart discord-bot"
+  cli_note 'Set the token and IDs in /etc/discord-bot.env, then restart discord-bot.'
 fi
 chown root:discordbot "$BOT_ENV_FILE"
 chmod 640 "$BOT_ENV_FILE"
 
-echo "==> Writing Nginx reverse proxy :$PUBLIC_PORT -> 127.0.0.1:$PANEL_PORT"
+cli_step "Writing Nginx reverse proxy :$PUBLIC_PORT -> 127.0.0.1:$PANEL_PORT"
 cat > /etc/nginx/sites-available/discord-panel <<EOF
 server {
     listen $PUBLIC_PORT default_server;
@@ -263,21 +286,23 @@ nginx -t
 systemctl daemon-reload
 systemctl enable nginx discord-panel.service discord-bot.service
 systemctl restart discord-panel.service
-systemctl restart discord-bot.service || true
+systemctl restart discord-bot.service || cli_warn 'Bot restart failed. Check discord-bot.service and /etc/discord-bot.env.'
 systemctl restart nginx
 
-echo "==> Opening firewall (only if ufw is active)"
+cli_step "Opening firewall (only if ufw is active)"
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q '^Status: active'; then
   ufw allow OpenSSH >/dev/null 2>&1 || true
   ufw allow "$PUBLIC_PORT"/tcp
-  echo "    ufw: allowed OpenSSH + $PUBLIC_PORT/tcp (panel $PANEL_PORT stays local-only)"
+  cli_note "UFW allowed OpenSSH + $PUBLIC_PORT/tcp (panel $PANEL_PORT stays local-only)"
 fi
 
 PUBLIC_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-echo "==> Done"
-echo "Panel (public):  http://${PUBLIC_IP:-SERVER_IP}/"
-echo "Panel (local):   http://127.0.0.1:$PANEL_PORT/   (not published)"
-echo "First visit opens the setup wizard."
-echo "Bot env:         /etc/discord-bot.env"
-echo "State:           $STATE_DIR"
-echo "Re-run later:    sudo bash $APP_ROOT/deploy.sh"
+cli_step 'Connection details'
+public_host="${PUBLIC_IP:-SERVER_IP}"
+if [[ "$PUBLIC_PORT" != 80 ]]; then public_host="$public_host:$PUBLIC_PORT"; fi
+cli_field 'Nginx' "http://$public_host/"
+cli_field 'Loopback' "http://127.0.0.1:$PANEL_PORT/"
+cli_field 'Bot settings' '/etc/discord-bot.env'
+cli_field 'State' "$STATE_DIR"
+cli_note 'Configure HTTPS before signing in over a public network.'
+cli_end 'Deployment finished. Check both services before setup.'

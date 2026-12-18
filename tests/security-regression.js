@@ -58,7 +58,10 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
 (async () => {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: APP,
-    env: { ...process.env, PANEL_STATE_DIR: STATE, PANEL_HOST: '127.0.0.1', PANEL_PORT: String(PORT) },
+    env: {
+      PATH: process.env.PATH, PANEL_STATE_DIR: STATE, PANEL_HOST: '127.0.0.1', PANEL_PORT: String(PORT),
+      PANEL_ROOT_BOOTSTRAP_FILE: path.join(STATE, 'private', 'root-admin-bootstrap.txt'),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -81,10 +84,14 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     await anon.expect(400, '/api/setup/complete', { method: 'POST', body: JSON.stringify({ dbPath, username: 'admin', loginSalt: 'x', loginVerifier: 'y' }) });
     const adminPw = 'Sup3r-Secret-Admin-Pw!';
     const adminMat = await lc.makeLoginMaterial(adminPw);
-    await anon.expect(201, '/api/setup/complete', { method: 'POST', body: JSON.stringify({ dbPath, username: 'admin', loginSalt: adminMat.loginSalt, loginVerifier: adminMat.loginVerifier }) });
+    await anon.expect(400, '/api/setup/complete', { method: 'POST', body: JSON.stringify({ dbPath, username: 'bad.name', ...adminMat }) });
+    await anon.expect(200, '/api/setup/code/send', { method: 'POST', body: '{}' });
+    const setupCode = /\[setup\] Verification code: ([A-Z2-9]{8})/.exec(log)?.[1];
+    assert.ok(setupCode, 'Missing offline setup code');
+    await anon.expect(201, '/api/setup/complete', { method: 'POST', body: JSON.stringify({ dbPath, username: 'admin', loginSalt: adminMat.loginSalt, loginVerifier: adminMat.loginVerifier, setupCode }) });
     await anon.expect(409, '/api/setup/complete', { method: 'POST', body: JSON.stringify({ dbPath, username: 'evil', loginSalt: adminMat.loginSalt, loginVerifier: adminMat.loginVerifier }) });
     const st2 = await anon.expect(200, '/api/setup/status');
-    assert.deepStrictEqual(st2, { needsSetup: false });
+    assert.deepStrictEqual(st2, { needsSetup: false, developerPreview: false });
     ok('setup runs once, re-run rejected (409), status hides paths');
 
     // ---- Challenge anti-enumeration ----
@@ -98,8 +105,9 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     // ---- Login, legacy downgrade blocked, malformed cookie ----
     const admin = new Client();
     const ld = await admin.login('admin', adminPw);
-    assert.strictEqual(ld.user.role, 'boss');
+    assert.strictEqual(ld.user.role, 'founder');
     assert.strictEqual(ld.user.isInitialBoss, true);
+    assert.strictEqual(ld.user.mustChangePassword, false);
     await new Client().expect(401, '/api/login', { method: 'POST', body: JSON.stringify({ username: 'admin', password: adminPw }) });
     await anon.expect(401, '/api/me', { headers: { Cookie: 'panel_session=%E0%A4%A' } });
     await anon.expect(401, '/api/me', { headers: { Cookie: '__proto__=x; panel_session=%' } });
@@ -119,7 +127,7 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     await admin.expect(404, '/api/users/root', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
     ok('root credential: claim once, root can sign in, root hidden & immutable');
 
-    // ---- Four-layer accounts: BOSS -> middle -> manager -> volunteer ----
+    // ---- Four-layer accounts: Founder -> Manager -> Operator -> volunteer ----
     async function mkUser(actor, name, role, pw, supervisorUsername = null) {
       const m = await lc.makeLoginMaterial(pw);
       return actor.expect(201, '/api/users', {
@@ -133,24 +141,50 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
         }),
       });
     }
-    await mkUser(admin, 'middleA', 'middle', 'MiddleA-Password-1!');
-    await mkUser(admin, 'middleB', 'middle', 'MiddleB-Password-1!');
-    await mkUser(admin, 'mgrA', 'manager', 'ManagerA-Password-1!', 'middleA');
-    await mkUser(admin, 'mgrA2', 'manager', 'ManagerA2-Password-1!', 'middleA');
-    await mkUser(admin, 'mgrB', 'manager', 'ManagerB-Password-1!', 'middleB');
-    await mkUser(admin, 'mgrFree', 'manager', 'ManagerFree-Password-1!', null);
-    const badMat = await lc.makeLoginMaterial('Bad-Role-Password-1!');
-    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'badRole', role: 'operator', loginSalt: badMat.loginSalt, loginVerifier: badMat.loginVerifier }) });
-    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bad', role: 'manager', supervisorUsername: 'middleA', loginSalt: 'AAAA', loginVerifier: 'BBBB' }) });
-    const badSupMat = await lc.makeLoginMaterial('Bad-Supervisor-Pw-1!');
-    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'badSup', role: 'manager', supervisorUsername: 'admin', loginSalt: badSupMat.loginSalt, loginVerifier: badSupMat.loginVerifier }) });
+    async function firstLoginAndSetPassword(client, name, tempPw, finalPw) {
+      const loginData = await client.login(name, tempPw);
+      assert.strictEqual(loginData.user.mustChangePassword, true);
+      const blocked = await client.expect(403, '/api/routing');
+      assert.strictEqual(blocked.code, 'must_change_password');
+      const [prf, salts] = await Promise.all([
+        lc.provePassword(name, tempPw, client.api),
+        client.api('/api/password-history/salts'),
+      ]);
+      const mat = await lc.makeLoginMaterial(finalPw);
+      const prior = await lc.derivePriorVerifiers(finalPw, salts.salts, salts.iterations);
+      const res = await client.expect(200, '/api/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: prf.challengeId,
+          proof: prf.proof,
+          newLoginSalt: mat.loginSalt,
+          newLoginVerifier: mat.loginVerifier,
+          priorVerifiersCheck: prior,
+        }),
+      });
+      client.csrf = res.csrf;
+      assert.strictEqual(res.user.mustChangePassword, false);
+      return res;
+    }
 
-    const MA = new Client(); await MA.login('middleA', 'MiddleA-Password-1!');
-    const MB = new Client(); await MB.login('middleB', 'MiddleB-Password-1!');
-    const A = new Client(); await A.login('mgrA', 'ManagerA-Password-1!');
-    const A2 = new Client(); await A2.login('mgrA2', 'ManagerA2-Password-1!');
-    const B = new Client(); await B.login('mgrB', 'ManagerB-Password-1!');
-    let Free = new Client(); await Free.login('mgrFree', 'ManagerFree-Password-1!');
+    await mkUser(admin, 'middleA', 'manager', 'MiddleA-Temp-Pw-1!');
+    await mkUser(admin, 'middleB', 'manager', 'MiddleB-Temp-Pw-1!');
+    await mkUser(admin, 'mgrA', 'operator', 'ManagerA-Temp-Pw-1!', 'middleA');
+    await mkUser(admin, 'mgrA2', 'operator', 'ManagerA2-Temp-Pw-1!', 'middleA');
+    await mkUser(admin, 'mgrB', 'operator', 'ManagerB-Temp-Pw-1!', 'middleB');
+    await mkUser(admin, 'mgrFree', 'operator', 'ManagerFree-Temp-Pw-1!', null);
+    const badMat = await lc.makeLoginMaterial('Bad-Role-Password-1!');
+    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'badRole', role: 'invalidrole', loginSalt: badMat.loginSalt, loginVerifier: badMat.loginVerifier }) });
+    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bad', role: 'operator', supervisorUsername: 'middleA', loginSalt: 'AAAA', loginVerifier: 'BBBB' }) });
+    const badSupMat = await lc.makeLoginMaterial('Bad-Supervisor-Pw-1!');
+    await admin.expect(400, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'badSup', role: 'operator', supervisorUsername: 'admin', loginSalt: badSupMat.loginSalt, loginVerifier: badSupMat.loginVerifier }) });
+
+    const MA = new Client(); await firstLoginAndSetPassword(MA, 'middleA', 'MiddleA-Temp-Pw-1!', 'MiddleA-Password-1!');
+    const MB = new Client(); await firstLoginAndSetPassword(MB, 'middleB', 'MiddleB-Temp-Pw-1!', 'MiddleB-Password-1!');
+    const A = new Client(); await firstLoginAndSetPassword(A, 'mgrA', 'ManagerA-Temp-Pw-1!', 'ManagerA-Password-1!');
+    const A2 = new Client(); await firstLoginAndSetPassword(A2, 'mgrA2', 'ManagerA2-Temp-Pw-1!', 'ManagerA2-Password-1!');
+    const B = new Client(); await firstLoginAndSetPassword(B, 'mgrB', 'ManagerB-Temp-Pw-1!', 'ManagerB-Password-1!');
+    let Free = new Client(); await firstLoginAndSetPassword(Free, 'mgrFree', 'ManagerFree-Temp-Pw-1!', 'ManagerFree-Password-1!');
 
     const bossUsers = await admin.expect(200, '/api/users');
     assert.ok(bossUsers.users.some((u) => u.username === 'mgrFree' && u.supervisorUsername === null));
@@ -159,23 +193,23 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     assert.deepStrictEqual(
       maUsers.users.map((u) => u.username).sort(),
       ['mgrA', 'mgrA2', 'middleA'],
-      'middle sees only self + subordinate managers; unassigned/other branch hidden',
+      'manager sees only self + subordinate operators; unassigned/other branch hidden',
     );
     await A.expect(403, '/api/users');
     const mgrCreateMat = await lc.makeLoginMaterial('Manager-Created-Pw-1!');
-    await A.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'mgrByMgr', role: 'manager', supervisorUsername: 'middleA', loginSalt: mgrCreateMat.loginSalt, loginVerifier: mgrCreateMat.loginVerifier }) });
+    await A.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'mgrByMgr', role: 'operator', supervisorUsername: 'middleA', loginSalt: mgrCreateMat.loginSalt, loginVerifier: mgrCreateMat.loginVerifier }) });
     const middleEscMat = await lc.makeLoginMaterial('Middle-Escalation-Pw-1!');
-    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'middleByMiddle', role: 'middle', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
-    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bossByMiddle', role: 'boss', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
-    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'mgrCross', role: 'manager', supervisorUsername: 'middleB', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
-    await mkUser(MA, 'mgrA3', 'manager', 'ManagerA3-Password-1!', null);
+    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'middleByMiddle', role: 'manager', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
+    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'bossByMiddle', role: 'founder', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
+    await MA.expect(403, '/api/users', { method: 'POST', body: JSON.stringify({ username: 'mgrCross', role: 'operator', supervisorUsername: 'middleB', loginSalt: middleEscMat.loginSalt, loginVerifier: middleEscMat.loginVerifier }) });
+    await mkUser(MA, 'mgrA3', 'operator', 'ManagerA3-Password-1!', null);
     const maUsers2 = await MA.expect(200, '/api/users');
     assert.strictEqual(maUsers2.users.find((u) => u.username === 'mgrA3').supervisorUsername, 'middleA');
     await MA.expect(200, '/api/users/mgrA3', { method: 'DELETE' });
     await MA.expect(404, '/api/users/mgrB', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
     await MA.expect(404, '/api/users/mgrFree', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
     await MA.expect(404, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
-    await MA.expect(403, '/api/users/mgrA', { method: 'PATCH', body: JSON.stringify({ role: 'middle' }) });
+    await MA.expect(403, '/api/users/mgrA', { method: 'PATCH', body: JSON.stringify({ role: 'manager' }) });
     await MA.expect(403, '/api/users/mgrA', { method: 'PATCH', body: JSON.stringify({ supervisorUsername: 'middleB' }) });
 
     // BOSS assigns the unassigned manager; assignment revokes sessions.
@@ -275,6 +309,31 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     assert.strictEqual(sameBranch.resolvedManager, 'mgrA');
     assert.ok(!(await A2.expect(200, '/api/routing')).routes.some((r) => r.userId === UID_Z));
     ok('conflicts/alerts: cross-middle boss-only, manager yield, same-branch middle decision, alert recipients scoped');
+
+    // Exercise the routing inbox independently of Discord or a live bot.
+    const mailDb = new DatabaseSync(dbPath);
+    const noticeId = '677777777777777777';
+    mailDb.prepare(`INSERT INTO received_messages
+      (message_id, guild_id, channel_id, created_at, user_id, content, make_status)
+      VALUES (?, '333333333333333333', '444444444444444444', ?, ?, 'held', 'routing_unmatched')`)
+      .run(noticeId, nowIso, UID_X);
+    for (const viewer of [A, MA]) {
+      await viewer.expect(403, '/api/routing/notices?details=1');
+      await viewer.expect(403, '/api/routing/notices/read', { method: 'POST', body: JSON.stringify({ messageId: noticeId }) });
+      await viewer.expect(403, '/api/receipt-debug', { method: 'POST', body: '{"enabled":true}' });
+    }
+    const summary = await admin.expect(200, '/api/routing/notices');
+    assert.deepStrictEqual(summary, { count: 1, latest: noticeId, items: [] });
+    const details = await admin.expect(200, '/api/routing/notices?details=1');
+    assert.deepStrictEqual(details.items.map((item) => item.content), ['held']);
+    const acknowledged = await admin.expect(200, '/api/routing/notices/read', {
+      method: 'POST', body: JSON.stringify({ messageId: noticeId }),
+    });
+    assert.strictEqual(acknowledged.count, 0);
+    assert.strictEqual(mailDb.prepare('SELECT make_status FROM received_messages WHERE message_id=?').get(noticeId).make_status, 'routing_unmatched');
+    mailDb.prepare('DELETE FROM received_messages WHERE message_id=?').run(noticeId);
+    mailDb.close();
+    ok('unassigned routing notifications and receipt settings are global-only, reading does not send');
 
     // ---- Config / Webhook scope + global settings are BOSS-only ----
     const makeUrl = (name) => `https://hook.eu1.make.com/${name}`;
@@ -408,27 +467,32 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     assert.strictEqual(reuse2.status, 400, 'reusing an OLD password (different salt) must be rejected');
     ok('password change: old-password reuse blocked across salts, wrong current => 403 (no logout), old session revoked');
 
-    // ---- BOSS reset + supervisor change revokes target sessions ----
+    // ---- Founder reset + supervisor change revokes target sessions ----
     const Bcookie = B.cookie;
     const bm = await lc.makeLoginMaterial('ManagerB-Reset-Pw-3!');
-    await admin.expect(200, '/api/users/mgrB', { method: 'PATCH', body: JSON.stringify({ loginSalt: bm.loginSalt, loginVerifier: bm.loginVerifier, role: 'manager', supervisorUsername: 'middleA' }) });
+    await admin.expect(200, '/api/users/mgrB', { method: 'PATCH', body: JSON.stringify({ loginSalt: bm.loginSalt, loginVerifier: bm.loginVerifier, role: 'operator', supervisorUsername: 'middleA' }) });
     const staleB = new Client(); staleB.cookie = Bcookie;
     await staleB.expect(401, '/api/me');
     const bNew = new Client(); const bl = await bNew.login('mgrB', 'ManagerB-Reset-Pw-3!');
-    assert.strictEqual(bl.user.role, 'manager');
+    assert.strictEqual(bl.user.role, 'operator');
     assert.strictEqual(bl.user.supervisorUsername, 'middleA');
+    assert.strictEqual(bl.user.mustChangePassword, true);
 
-    // Last/initial BOSS protection and role-change session revocation.
-    await mkUser(admin, 'boss2', 'boss', 'Second-Boss-Password-1!');
-    const Boss2 = new Client(); await Boss2.login('boss2', 'Second-Boss-Password-1!');
-    const boss2Cookie = Boss2.cookie;
-    await admin.expect(200, '/api/users/boss2', { method: 'PATCH', body: JSON.stringify({ role: 'middle' }) });
-    const staleBoss2 = new Client(); staleBoss2.cookie = boss2Cookie;
-    await staleBoss2.expect(401, '/api/me');
-    await admin.expect(400, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ role: 'middle' }) });
+    // Single Founder enforcement + initial Founder protection + role-change session revocation.
+    const secondFounderMat = await lc.makeLoginMaterial('Second-Founder-Password-1!');
+    await admin.expect(409, '/api/users', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'boss2', role: 'founder', loginSalt: secondFounderMat.loginSalt, loginVerifier: secondFounderMat.loginVerifier }),
+    });
+    await admin.expect(409, '/api/users/middleB', { method: 'PATCH', body: JSON.stringify({ role: 'founder' }) });
+    const mbCookie = MB.cookie;
+    await admin.expect(200, '/api/users/middleB', { method: 'PATCH', body: JSON.stringify({ role: 'operator' }) });
+    const staleMb = new Client(); staleMb.cookie = mbCookie;
+    await staleMb.expect(401, '/api/me');
+    await admin.expect(400, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ role: 'manager' }) });
     await admin.expect(400, '/api/users/admin', { method: 'PATCH', body: JSON.stringify({ disabled: true }) });
     await admin.expect(400, '/api/users/admin', { method: 'DELETE' });
-    ok('boss reset/supervisor change applied with session revocation; initial/last boss protected');
+    ok('founder reset/supervisor change applied with session revocation; single & initial founder protected');
 
     // ---- Challenge pool / rate limiting ----
     let limited = false;
@@ -461,7 +525,7 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
     process.exit(0);
   } catch (err) {
     console.error('\nFAILED:', err.stack || err);
-    console.error('--- server log ---\n' + log.slice(-2000));
+    console.error('--- server log ---\n' + log.replace(/Verification code: \S+/g, 'Verification code: [redacted]').slice(-2000));
     stop();
     process.exit(1);
   }

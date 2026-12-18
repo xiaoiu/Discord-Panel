@@ -10,10 +10,29 @@ const readline = require('readline');
 const APP_SRC = process.env.APP_SRC || path.join(__dirname, '..');
 const STATE_DIR = process.env.STATE_DIR || process.env.PANEL_STATE_DIR || '/var/lib/discord-panel';
 
-if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
-  console.error('Refusing to run as OS root: it would change ownership of the SQLite files.');
-  console.error('Run as the service user instead, e.g.: sudo -u discordpanel node tools/reissue-root.js');
+const tty = process.stdout.isTTY && process.env.TERM !== 'dumb';
+const color = tty && process.env.NO_COLOR === undefined;
+const accent = (text) => color ? '\x1b[1;36m' + text + '\x1b[0m' : text;
+const bar = tty ? '│' : '|';
+const fail = (message) => {
+  console.error((tty ? '└' : '+') + '  Stopped  ' + message);
   process.exit(1);
+};
+if (tty || process.argv.length > 2) {
+  console.log('\n' + accent((tty ? '┌' : '+') + '  Discord Panel') + '  Root recovery');
+}
+if (process.argv.length > 2) {
+  if (process.argv.length !== 3 || !['--help', '-h'].includes(process.argv[2])) {
+    fail('Unexpected arguments. Do not pass passwords on the command line.');
+  }
+  console.log(bar + '  Usage: sudo -u discordpanel node tools/reissue-root.js');
+  console.log(bar + '  Reissue a one-time credential using the initial Founder password.');
+  console.log(bar + '  Use the service account and the configured STATE_DIR.');
+  process.exit(0);
+}
+
+if (typeof process.geteuid === 'function' && process.geteuid() === 0) {
+  fail('Run as the service user to preserve database ownership: sudo -u discordpanel node tools/reissue-root.js');
 }
 
 process.env.PANEL_STATE_DIR = STATE_DIR;
@@ -41,7 +60,7 @@ function readSecret(promptText) {
           resolve(chunks.join(''));
           return;
         }
-        if (c === '\u0003') { process.stdout.write('\n'); process.exit(130); }
+        if (c === '\u0003') { process.stdin.setRawMode(false); process.stdout.write('\n'); process.exit(130); }
         if (c === '\u007f' || c === '\b') chunks.pop();
         else chunks.push(c);
       }
@@ -55,35 +74,37 @@ function readSecret(promptText) {
   const security = require(path.join(APP_SRC, 'lib', 'security.js'));
   const login = require(path.join(APP_SRC, 'lib', 'login-challenge.js'));
 
-  const adminPw = await readSecret('Initial BOSS password: ');
+  if (tty) {
+    console.log(bar + '  State         ' + STATE_DIR);
+    console.log(bar + '  Reissuing replaces the previous Root credential.');
+    console.log(accent('◇  Verify the initial Founder account'));
+  }
+  const adminPw = await readSecret(bar + '  Initial Founder password: ');
   if (!adminPw) {
-    console.error('Administrator password is required');
-    process.exit(1);
+    fail('Administrator password is required');
   }
 
   accounts.openAccountsDb();
   security.ensureServerEccKey();
 
-  const initialId = accounts.getInitialBossId();
+  const initialId = accounts.getInitialFounderId();
   const admin = (initialId && accounts.getUserById(initialId))
-    || accounts.listUsers().find((u) => u.role === 'boss' && !u.disabled);
+    || accounts.listUsers().find((u) => u.role === 'founder' && !u.disabled);
   if (!admin || !admin.loginSalt || !admin.loginVerifier) {
-    console.error('No upgraded BOSS user found; run the setup wizard / sign in once first');
-    process.exit(1);
+    fail('No upgraded Founder user found; run the setup wizard / sign in once first');
   }
 
   // Verify the supplied password against the stored verifier instead of overwriting it.
   const verifier = login.deriveVerifier(adminPw, Buffer.from(admin.loginSalt, 'base64url'));
   const verifierB64 = login.verifierToB64(verifier);
   if (verifierB64 !== admin.loginVerifier) {
-    console.error('Incorrect BOSS password');
-    process.exit(1);
+    fail('Incorrect Founder password');
   }
 
   security.createRootCredential(verifierB64);
-  accounts.setInitialBossId(admin.id);
+  accounts.setInitialFounderId(admin.id);
   accounts.audit({ actor: 'reissue-root', action: 'root_credential.created', target: 'root', detail: { via: 'reissue-root' } });
 
-  console.log(`Root credential re-issued for BOSS "${admin.username}".`);
-  console.log('Claim it in the panel: Accounts & Collaboration -> One-time root credential.');
+  console.log((tty ? '└' : '+') + '  Root credential reissued for ' + admin.username);
+  console.log('   Open Account Management / One-time root credentials to claim it.');
 })();

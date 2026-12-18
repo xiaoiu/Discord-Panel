@@ -16,6 +16,18 @@
 set -Eeuo pipefail
 umask 077
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ! -f "$HERE/tools/panel-cli.sh" || -L "$HERE/tools/panel-cli.sh" || -L "$HERE/tools" ]]; then
+  printf '%s\n' '====================================================' \
+    '  WARNING  The updater is missing its CLI helper.' \
+    '  Extract the complete release, including tools/.' \
+    '====================================================' >&2
+  exit 1
+fi
+source "$HERE/tools/panel-cli.sh"
+cli_intro 'Upgrade'
+VERIFY_ONLY=0
+
 APP_ROOT="${APP_ROOT:-/opt/discord-panel}"
 BOT_ROOT="${BOT_ROOT:-/opt/discord-bot/app}"
 STATE_DIR="${STATE_DIR:-/var/lib/discord-panel}"
@@ -43,28 +55,31 @@ PANEL_PORT=""
 
 usage() {
   cat <<'EOF'
-Discord Panel 1.3.2 safe source-package updater
+Usage: sudo bash upgrade.sh --source . [options]
+       bash upgrade.sh --source . --verify-only
 
 Options:
   --source PATH       Extracted 1.3.2 directory or legacy ZIP with application/
   --update-bot        Also replace the Bot with the package's Bot sources
   --dry-run           Show intended actions without stopping or changing services
-  --yes, -y           Skip the final confirmation prompt
+  --verify-only       Check extracted files and exit. No root or systemd needed
+  --yes, -y           Skip only the final plan confirmation
   -h, --help          Show this help
 
 Environment overrides:
   APP_ROOT, BOT_ROOT, STATE_DIR, BACKUP_ROOT, PANEL_UNIT, BOT_UNIT,
   NODE_BIN, BOT_NODE_BIN, PANEL_PORT, BOT_ENV_FILE
 
-Default mode updates only the panel and preserves the separate Bot deployment.
+The default keeps the standalone Bot code. Both services stop for backup.
+Unverified packages require an interactive Yes, even with --yes or --dry-run.
 EOF
 }
-log()  { printf '==> %s\n' "$*"; }
-warn() { printf '!!  %s\n' "$*" >&2; }
-die()  { warn "$*"; exit 1; }
+log()  { cli_step "$*"; }
+warn() { cli_warn "$*"; }
+die()  { cli_fail "$*"; }
 run() {
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf 'DRY-RUN:'
+    printf '%s  Plan' "$cli_bar"
     printf ' %q' "$@"
     printf '\n'
   else
@@ -106,31 +121,33 @@ trap on_exit EXIT
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source)
-      [[ $# -ge 2 ]] || die '--source needs a path'
+      [[ $# -ge 2 && -n "$2" ]] || die '--source needs a path'
       SOURCE_ARG="$2"
       shift 2
       ;;
+    --source=) die '--source needs a path' ;;
     --source=*) SOURCE_ARG="${1#*=}"; shift ;;
     --update-bot) UPDATE_BOT=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --verify-only) VERIFY_ONLY=1; shift ;;
     --yes|-y) YES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
 done
 
-if [[ "$EUID" -ne 0 ]]; then
+if (( VERIFY_ONLY && (DRY_RUN || UPDATE_BOT || YES) )); then
+  die 'Use --verify-only with --source only.'
+fi
+if (( ! VERIFY_ONLY && EUID != 0 )); then
   die 'Run as root: sudo bash upgrade.sh --source <extracted-directory>'
 fi
-for command_name in tar rsync curl systemctl npm node python3 realpath; do
-  command -v "$command_name" >/dev/null 2>&1 || die "Required command not found: $command_name (install it before upgrading)"
-done
+command -v python3 >/dev/null 2>&1 || die 'Python 3 is required for SHA256 verification.'
 
 if [[ -z "$SOURCE_ARG" ]]; then
-  HERE="$(cd "$(dirname "$0")" && pwd)"
   if [[ -f "$HERE/application/VERSION" ]]; then
     SOURCE_ARG="$HERE"
-  elif [[ -f "$HERE/VERSION" && -f "$HERE/server.js" ]]; then
+  elif [[ -f "$HERE/SHA256SUMS.txt" || -f "$HERE/VERSION" ]]; then
     SOURCE_ARG="$HERE"
   else
     die 'Provide --source with the extracted release directory or a legacy ZIP.'
@@ -144,7 +161,7 @@ if [[ -f "$SOURCE_ARG" ]]; then
   esac
   [[ -r "$SOURCE_ARG" ]] || die "Cannot read source archive: $SOURCE_ARG"
   TEMP_ROOT="$(mktemp -d /tmp/discord-panel-1.3.2.XXXXXX)"
-  python3 - "$SOURCE_ARG" "$TEMP_ROOT" <<'PY'
+  python3 -I - "$SOURCE_ARG" "$TEMP_ROOT" <<'PY'
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 import stat, sys
@@ -183,7 +200,7 @@ elif [[ -d "$SOURCE_ARG" ]]; then
   if [[ -f "$SOURCE_ABS/application/VERSION" ]]; then
     PACKAGE_ROOT="$SOURCE_ABS"
     SRC_DIR="$SOURCE_ABS/application"
-  elif [[ -f "$SOURCE_ABS/VERSION" && -f "$SOURCE_ABS/server.js" ]]; then
+  elif [[ -f "$SOURCE_ABS/SHA256SUMS.txt" || -f "$SOURCE_ABS/VERSION" || -f "$SOURCE_ABS/server.js" ]]; then
     SRC_DIR="$SOURCE_ABS"
     PACKAGE_ROOT="$(dirname "$SOURCE_ABS")"
   else
@@ -194,6 +211,105 @@ else
 fi
 
 SRC_DIR="$(cd "$SRC_DIR" && pwd)"
+# Verify the files actually selected for installation. The separate download
+# checksums in the parent directory cover archives, not this extracted tree.
+verify_source() {
+  python3 -I - "$SRC_DIR" "$PACKAGE_ROOT" <<'PY'
+from pathlib import Path
+import hashlib, os, re, sys
+
+root, package = map(Path, sys.argv[1:])
+manifest = root / 'SHA256SUMS.txt'
+legacy = root == package / 'application' and not manifest.exists()
+if legacy:
+    manifest = package / 'SHA256SUMS.txt'
+
+def reject(message):
+    print(message)
+    raise SystemExit(1)
+
+def digest(file):
+    h = hashlib.sha256()
+    with file.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def unreadable(error):
+    reject('Cannot read all source files.')
+
+try:
+    if manifest.is_symlink() or not manifest.is_file():
+        reject('No regular SHA256SUMS.txt found in this package.')
+    expected = {}
+    with manifest.open(encoding='utf-8') as lines:
+        for line in lines:
+            match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line.rstrip('\n'))
+            if not match:
+                reject('Invalid entry in SHA256SUMS.txt.')
+            checksum, name = match.groups()
+            if name.startswith('./'):
+                name = name[2:]
+            if any(p in ('', '.', '..') for p in name.split('/')) or '\\' in name:
+                reject('Invalid path in SHA256SUMS.txt.')
+            if legacy and name.startswith('application/'):
+                name = name[len('application/'):]
+            if name in expected or name == 'SHA256SUMS.txt':
+                reject('Duplicate or self-referencing entry in SHA256SUMS.txt.')
+            expected[name] = checksum.lower()
+    if not expected:
+        reject('SHA256SUMS.txt has no file checksums.')
+
+    # Walk only local files. Never open a filename supplied by a manifest.
+    files = {}
+    for directory, folders, names in os.walk(root, onerror=unreadable):
+        for folder in folders:
+            if (Path(directory) / folder).is_symlink():
+                reject('Unexpected symbolic link in the source directory.')
+        for name in names:
+            file = Path(directory) / name
+            if file == manifest:
+                continue
+            if file.is_symlink() or not file.is_file():
+                reject('Unexpected link or special file in the source directory.')
+            files[file.relative_to(root).as_posix()] = file
+    missing = expected.keys() - files.keys()
+    extra = files.keys() - expected.keys()
+    changed = {name for name in expected.keys() & files.keys()
+               if digest(files[name]) != expected[name]}
+    if missing or extra or changed:
+        print(f'Changed {len(changed)}   Missing {len(missing)}   Unlisted {len(extra)}')
+        for label, group in [('Changed', changed), ('Missing', missing), ('Unlisted', extra)]:
+            for name in sorted(group)[:3]:
+                print(f'  {label}  {ascii(name)[:120]}')
+        raise SystemExit(1)
+    print(f'{len(files)} files match SHA256SUMS.txt')
+except (OSError, UnicodeError):
+    reject('Cannot read the package or its SHA256SUMS.txt.')
+PY
+}
+
+cli_step 'Check source integrity'
+cli_field 'Source' "$SRC_DIR"
+if CHECKSUM_NOTE="$(verify_source)"; then
+  cli_field 'SHA256' "$CHECKSUM_NOTE"
+  if (( VERIFY_ONLY )); then
+    cli_end 'File check passed. No services were changed.'
+    exit 0
+  fi
+else
+  cli_warning 'Source integrity could not be verified' \
+    "${CHECKSUM_NOTE:-SHA256 verification failed.}" \
+    'The package may be incomplete or modified.' \
+    'Check the original download against the release checksums.'
+  if (( VERIFY_ONLY )); then cli_fail 'File check failed.'; fi
+  cli_note 'Continuing can run code from this source as root.' >&2
+  if ! cli_confirm 'Continue with unverified files?'; then
+    cli_fail 'Upgrade cancelled before any service changes.'
+  fi
+  cli_warn 'You chose to continue with unverified files.'
+fi
+
 [[ -f "$SRC_DIR/server.js" && -f "$SRC_DIR/package.json" && -f "$SRC_DIR/package-lock.json" ]] \
   || die 'Source is missing server.js, package.json, or package-lock.json.'
 [[ "$(sed -n 's/^VERSION=//p' "$SRC_DIR/VERSION" | head -1)" == '1.3.2' ]] \
@@ -212,40 +328,10 @@ if [[ "$UPDATE_BOT" -eq 1 ]]; then
   done
 fi
 
-if [[ -f "$PACKAGE_ROOT/SHA256SUMS.txt" ]]; then
-  CHECKSUM_NOTE="$(python3 - "$PACKAGE_ROOT/SHA256SUMS.txt" "$PACKAGE_ROOT" <<'PY'
-from pathlib import Path
-import hashlib, sys
-manifest, root = Path(sys.argv[1]), Path(sys.argv[2])
-checked = mismatched = missing = 0
-for line in manifest.read_text(errors='replace').splitlines():
-    parts = line.split(None, 1)
-    if len(parts) != 2:
-        continue
-    expected, rel = parts
-    rel = rel.lstrip('* ').strip()
-    if rel.startswith('./'):
-        rel = rel[2:]
-    p = root / rel
-    if not p.is_file():
-        if rel.startswith('application/'):
-            p = root / rel[len('application/'):]
-        if not p.is_file():
-            missing += 1
-            continue
-    checked += 1
-    if hashlib.sha256(p.read_bytes()).hexdigest().lower() != expected.lower():
-        mismatched += 1
-print(f'checked={checked}; mismatched={mismatched}; missing={missing}')
-PY
-)"
-  log "Embedded checksum list: $CHECKSUM_NOTE"
-  if [[ "$CHECKSUM_NOTE" != *'mismatched=0'* ]]; then
-    warn 'The embedded SHA256SUMS.txt does not fully match this source. This is not an authenticity check; review the package before continuing.'
-  fi
-else
-  warn 'No embedded SHA256SUMS.txt found; source integrity has not been independently verified.'
-fi
+cli_step 'Check server requirements'
+for command_name in tar rsync curl systemctl npm node realpath; do
+  command -v "$command_name" >/dev/null 2>&1 || die "Required command not found: $command_name"
+done
 
 for path_value in "$APP_ROOT" "$BOT_ROOT" "$STATE_DIR" "$BACKUP_ROOT"; do
   [[ "$path_value" == /* && "$path_value" != '/' ]] || die "Unsafe or non-absolute target path: $path_value"
@@ -300,7 +386,7 @@ check_node_version() {
   if (( major < 22 || (major == 22 && minor < 5) )); then
     die "$label Node.js is $version; 1.3.2 requires Node.js >= 22.5."
   fi
-  log "$label Node.js: $executable ($version)"
+  cli_field "$label Node" "$version  $executable"
 }
 check_node_version "$NODE_BIN" Panel
 if [[ "$UPDATE_BOT" -eq 1 && "$BOT_NODE_BIN" != "$NODE_BIN" ]]; then
@@ -358,25 +444,22 @@ fi
 
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="$BACKUP_ROOT/preupgrade-1.3.2-$TIMESTAMP"
-if [[ "$DRY_RUN" -eq 1 ]]; then
-  log 'DRY-RUN: no service will be stopped and no file will be changed.'
-fi
-log 'Upgrade plan'
-printf '  Source : %s\n' "$SRC_DIR"
-printf '  Panel  : %s\n' "$APP_ROOT"
-printf '  Bot    : %s\n' "$([[ "$UPDATE_BOT" -eq 1 ]] && printf 'replace from 1.3.2 source' || printf 'preserve current Bot and its local patches')"
-printf '  State  : %s (backed up; not replaced)\n' "$STATE_DIR"
-printf '  Backup : %s\n' "$BACKUP_DIR"
-printf '  Unit files, environment files and Nginx configuration: unchanged\n'
-if [[ "$UPDATE_BOT" -eq 1 ]]; then
-  warn 'Bot replacement installs the package version, which does not include the independently deployed receipt-language patch.'
+cli_step 'Review the upgrade plan'
+cli_field 'Panel' "$APP_ROOT"
+cli_field 'Bot' "$BOT_ROOT"
+cli_field 'State' "$STATE_DIR"
+cli_field 'Snapshot' "$BACKUP_DIR"
+cli_field 'Health URL' "http://127.0.0.1:$PANEL_PORT/api/setup/status"
+cli_note 'Both services stop for backup. Unit files, environment and Nginx settings stay in place.'
+if (( UPDATE_BOT )); then
+  cli_warn 'The package will replace the standalone Bot and any local patches.'
 else
-  warn 'Panel-only mode preserves the Bot patch; 1.3.2 Bot-side changes such as database-backed routing are not activated.'
+  cli_note 'Keep the standalone Bot. New Bot features will remain inactive.'
 fi
-if [[ "$DRY_RUN" -eq 0 && "$YES" -eq 0 ]]; then
-  echo
-  read -r -p "Type 'yes' to continue: " answer
-  [[ "$answer" == 'yes' ]] || { echo 'Aborted.'; exit 1; }
+if (( DRY_RUN )); then
+  cli_step 'Dry run only'
+elif (( ! YES )); then
+  cli_confirm 'Stop both services and apply this upgrade?' || die 'Upgrade cancelled.'
 fi
 
 backup_file() {
@@ -409,6 +492,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   run systemctl start "$PANEL_UNIT"
   run curl -fsS "http://127.0.0.1:$PANEL_PORT/api/setup/status"
   run systemctl start "$BOT_UNIT"
+  cli_end 'Dry run complete. No services were changed.'
   exit 0
 fi
 
@@ -496,30 +580,27 @@ HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.
 log 'Panel is active and health check returned HTTP 200'
 
 log 'Starting the Bot service'
+BOT_STATUS=active
 if systemctl start "$BOT_UNIT" && systemctl is-active --quiet "$BOT_UNIT"; then
   log 'Bot service is active'
 elif [[ "$UPDATE_BOT" -eq 1 ]]; then
   journalctl -u "$BOT_UNIT" -n 40 --no-pager || true
   die 'Updated Bot did not become active; the pre-upgrade snapshot will be restored.'
 else
+  BOT_STATUS=inactive
   warn 'The preserved Bot is not active; check its existing service log and configuration.'
 fi
 
 SERVICES_STOPPED=0
 MUTATION_STARTED=0
 trap - EXIT
-cat <<EOF
-
-Upgrade complete
-  Source  : Discord Panel 1.3.2
-  Panel   : $APP_ROOT
-  Bot     : $([[ "$UPDATE_BOT" -eq 1 ]] && echo 'updated from package' || echo 'preserved, including local patches')
-  Note    : panel-only mode does not activate 1.3.2 Bot-side changes.
-  State   : $STATE_DIR (preserved; backed up before startup/migrations)
-  Backup  : $BACKUP_DIR
-  Health  : HTTP 200 from http://127.0.0.1:$PANEL_PORT/api/setup/status
-  Units, environment files and Nginx configuration were not rewritten.
-
-The package's embedded checksum list was not treated as a trusted signature.
-Review $BACKUP_DIR/ROLLBACK_INFO.txt before removing the snapshot.
-EOF
+cli_step 'Upgrade summary'
+cli_field 'Panel' "1.3.2  HTTP 200"
+cli_field 'Bot' "$BOT_STATUS"
+cli_field 'State' "$STATE_DIR"
+cli_field 'Recovery' "$BACKUP_DIR/ROLLBACK_INFO.txt"
+if [[ "$BOT_STATUS" == active ]]; then
+  cli_end 'Upgrade complete'
+else
+  cli_end 'Panel updated. The standalone Bot needs attention.'
+fi

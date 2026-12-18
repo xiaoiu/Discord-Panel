@@ -28,6 +28,7 @@ const { ensureRoutingKey } = require('./lib/routing-core');
 const SETUP_ALLOWED_ASSETS = new Set([
   '/setup.html',
   '/setup.js',
+  '/username.js',
   '/login-crypto.js',
   '/i18n.js',
   '/theme-init.js',
@@ -66,12 +67,13 @@ async function route(req, res) {
 
   if (serveStatic(method, pathname, res)) return;
 
+  // The read-only notice check must precede handlers that touch idle time.
+  if (await routeRouting(method, pathname, req, res)) return;
   if (await routeAuth(method, pathname, req, res)) return;
   if (await routeConfig(method, pathname, req, res)) return;
   if (await routeHistory(method, pathname, req, res, url)) return;
   if (await routeUsers(method, pathname, req, res)) return;
   if (await routeAudit(method, pathname, req, res, url)) return;
-  if (await routeRouting(method, pathname, req, res)) return;
   if (await routeStatus(method, pathname, req, res)) return;
 
   throw new HttpError(404, '未找到');

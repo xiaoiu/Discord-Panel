@@ -64,16 +64,16 @@ assert.deepEqual(
   [mapping.volunteerName, mapping.manager, mapping.middle, mapping.note],
   [0, 1, 2, 3],
 );
-const mapping2 = detectFieldMapping(['Name', 'Manager', 'Supervisor', 'UserID']);
+const mapping2 = detectFieldMapping(['Name', 'Operator', 'Manager', 'UserID']);
 assert.deepEqual(
   [mapping2.volunteerName, mapping2.manager, mapping2.middle, mapping2.userId],
   [0, 1, 2, 3],
 );
 
 const users = [
-  { username: 'boss1', role: 'boss' },
-  { username: 'middle1', role: 'middle' },
-  { username: 'mgr1', role: 'manager', supervisorUsername: null },
+  { username: 'boss1', role: 'founder' },
+  { username: 'middle1', role: 'manager' },
+  { username: 'mgr1', role: 'operator', supervisorUsername: null },
 ];
 const refs = {
   users,
@@ -81,7 +81,7 @@ const refs = {
   validWebhookIds: new Set(),
   validWebhookOwners: new Map(),
 };
-const viewer = { username: 'boss1', role: 'boss' };
+const viewer = { username: 'boss1', role: 'founder' };
 const headers = ['志愿者昵称', '负责管理者', '中层'];
 const rows = [
   { rowNumber: 2, cells: ['小爱', 'mgr1', 'middle1'] },
@@ -140,8 +140,8 @@ db.close();
 const importRefs = {
   users: [
     ...users,
-    { username: 'middle2', role: 'middle', disabled: true },
-    { username: 'mgr2', role: 'manager', supervisorUsername: 'middle1' },
+    { username: 'middle2', role: 'manager', disabled: true },
+    { username: 'mgr2', role: 'operator', supervisorUsername: 'middle1' },
   ],
   validManagers: new Map([['mgr1', 'mgr1'], ['mgr2', 'mgr2']]),
   validWebhookIds: new Set(['old', 'new', 'other']),
@@ -227,9 +227,9 @@ test('a missing target stays bound until explicitly replaced and is never copied
   const uid = members[0].userId;
   seed(uid);
   const withoutOld = { ...importRefs, validWebhookIds: new Set(['new', 'other']) };
-  confirm(previewRows(['UserID', 'Manager'], [[uid, 'mgr1']]), { refs: withoutOld });
+  confirm(previewRows(['UserID', 'Operator'], [[uid, 'mgr1']]), { refs: withoutOld });
   assert.equal(lookupUserRouting(database, uid).webhookTargetId, 'old');
-  confirm(previewRows(['UserID', 'Manager'], [[uid, 'mgr2']]));
+  confirm(previewRows(['UserID', 'Operator'], [[uid, 'mgr2']]));
   const current = lookupUserRouting(database, uid);
   assert.equal(current.status, 'conflict');
   assert.equal(current.routes.find(r => r.managerUsername === 'mgr2').webhookTargetId, '');
@@ -297,7 +297,7 @@ test('a failed supervisor match requires an active middle or an explicit skip be
   assert.deepEqual(pending.pendingRowNumbers, [3]);
   for (const choice of [undefined, null, '', '   ', 'unknown', 'middle2']) {
     const resolutions = choice === undefined ? {} : { 3: { supervisorUsername: choice } };
-    assert.throws(() => confirm(pending, { resolutions, applyRemovals: true }), /第 3 行：.*中层/);
+    assert.throws(() => confirm(pending, { resolutions, applyRemovals: true }), /第 3 行：.*Manager/);
     assert.deepEqual(readAllRoutesDecrypted(database).map(r => r.userId), [members[1].userId]);
     assert.equal(recallNameBinding(database, '小爱'), null);
   }

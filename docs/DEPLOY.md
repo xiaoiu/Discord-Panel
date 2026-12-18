@@ -35,6 +35,8 @@ sudo DISCORD_TOKEN=你的Token \
      bash deploy.sh
 ```
 
+请保留完整的 `tools/` 目录。运行 `bash deploy.sh --help` 可查看选项。部署前会显示安装目录、公共端口和服务变更，默认选择 No。核对无误后选择 Yes 并回车。自动化部署可显式传入 `--yes`。设置 `NO_COLOR=1` 可关闭彩色文字。
+
 脚本会在面板与 Bot 安装目录分别按锁文件运行 `npm ci --omit=dev --ignore-scripts`，不执行依赖安装脚本。应用代码和 `node_modules` 保持 root 所有、服务账户只读；`/var/lib/discord-panel/shared` 使用组共享权限供面板与 Bot 共同写入。面板仅绑定 `127.0.0.1`，所以 `PANEL_TRUST_PROXY=true` 只信任 loopback 对端；本机 Nginx 会用 `$remote_addr` 覆写 `X-Real-IP`。不要把面板端口暴露到公网，也不要将该设置用于可被非本机代理连接的面板服务。
 
 Token 不写进命令行也可以，事后编辑：
@@ -49,7 +51,8 @@ sudo systemctl restart discord-bot
 1. 浏览器打开 **`http://服务器IP/`**（不要加 :3000）
 2. 完成开始向导（数据库路径 + 第一个 BOSS 账号）
 3. 登录后由 BOSS 配置服务器 / 频道；按 BOSS → 中层 → 管理者创建账号，并把每名管理者分配给一名中层
-4. 默认 **dry-run**，确认无误后再关闭安全模式
+4. 默认 **dry-run** 会拦截 Make 请求和手动补发。Discord 消息回执默认关闭。需要排错时，由 BOSS 或 Root 在「服务器与频道 → Bot 设置」临时开启「排错模式」。即使没有提及 Bot，监听范围内的真人消息也会收到回复。排错后请关闭。
+5. 开始向导和账户管理创建的用户名只能包含 2–64 位英文字母或数字。`root` 为保留名称。
 
 ## 服务管理
 
@@ -73,7 +76,9 @@ sudo nginx -t && sudo systemctl reload nginx
 
 `shared/` 目录设为 `2770`（setgid），其中既有子目录设为 `2770`、普通文件设为 `0660`；两个 systemd 服务使用 `UMask=0007`，让 SQLite 主库及 WAL/SHM 文件可由两个进程共同访问。Bot 服务只能写 `shared/`，不能写应用代码、面板私有目录或 Discord 环境文件。
 
-## 重跑部署 / 一键卸载
+## 重新部署与卸载
+
+已有安装更新代码请按[升级说明](./UPGRADE.md)操作。重新部署会重写服务配置。普通卸载保留状态目录和 Bot 环境文件，`--yes` 可以跳过普通卸载确认。`--purge` 会显示永久删除警告，即使传入 `--yes` 也须在终端中明确选择 Yes。
 
 ```bash
 # 重跑（不会覆盖 /etc/discord-bot.env）
@@ -97,4 +102,4 @@ sudo bash /opt/discord-panel/uninstall.sh --purge
 
 ## 账号层级
 
-日常账号分为 `boss`（BOSS）、`middle`（中层）、`manager`（管理者）；志愿者没有面板账号，`root` 仅作隐藏灾备。BOSS 可见并管理全部业务数据和全局配置；中层只能管理自己下属管理者的账号、Webhook、人员名单、消息历史、冲突与告警；管理者只能处理自己的范围。存量角色在打开账号库时自动迁移：`admin` → `boss`、`operator` → `middle`、`manager` → `manager`。存量管理者默认未分配上级中层，未分配期间仅 BOSS 可见/可管理，部署后应由 BOSS 在“账户与协作”中逐个分配。Webhook 目标继续用负责管理者用户名作名称前缀隔离，例如 `managerName-目标名`。
+日常账号分为 `boss`（BOSS）、`middle`（中层）、`manager`（管理者）；志愿者没有面板账号，`root` 仅作隐藏灾备。BOSS 可见并管理全部业务数据和全局配置；中层只能管理自己下属管理者的账号、Webhook、人员名单、消息历史、冲突与告警；管理者只能处理自己的范围。存量角色在打开账号库时自动迁移：`admin` → `boss`、`operator` → `middle`、`manager` → `manager`。存量管理者默认未分配上级中层，未分配期间仅 BOSS 可见/可管理，部署后应由 BOSS 在“账户列表”中逐个分配。Webhook 目标继续用负责管理者用户名作名称前缀隔离，例如 `managerName-目标名`。

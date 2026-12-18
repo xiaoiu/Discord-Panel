@@ -50,6 +50,7 @@ jobs:
         run: |
           npm run check
           npm test
+          python3 tests/panel-cli.test.py
 
       - name: Resolve release version and tag
         id: meta
@@ -225,6 +226,15 @@ jobs:
           set -euo pipefail
           RELEASE_DIR="$(pwd)/dist/release"
 
+          # Hash the final English files only after the smoke tests finish.
+          STAGE_ROOT="dist/stage/${PACKAGE_BASENAME}"
+          (
+            cd "$STAGE_ROOT"
+            find . -type f ! -path './SHA256SUMS.txt' -print0 \
+              | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          )
+          bash upgrade.sh --source "$STAGE_ROOT" --verify-only
+
           tar -C dist/stage -czf "${RELEASE_DIR}/${PACKAGE_BASENAME}.tar.gz" "${PACKAGE_BASENAME}"
           (cd dist/stage && zip -qr "${RELEASE_DIR}/${PACKAGE_BASENAME}.zip" "${PACKAGE_BASENAME}")
 
@@ -248,10 +258,22 @@ jobs:
           TAR_ARCHIVE="dist/release/${PACKAGE_BASENAME}.tar.gz"
           ZIP_ARCHIVE="dist/release/${PACKAGE_BASENAME}.zip"
 
-          # Both formats must contain the exact updater that passed the stage checks.
-          UPGRADE_PATH="${PACKAGE_BASENAME}/upgrade.sh"
-          tar -xOzf "$TAR_ARCHIVE" "$UPGRADE_PATH" | cmp - "dist/stage/$UPGRADE_PATH"
-          unzip -p "$ZIP_ARCHIVE" "$UPGRADE_PATH" | cmp - "dist/stage/$UPGRADE_PATH"
+          # Verify the extracted trees against the same internal file list.
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "$VERIFY_DIR"' EXIT
+          mkdir "$VERIFY_DIR/tar" "$VERIFY_DIR/zip"
+          tar -xzf "$TAR_ARCHIVE" -C "$VERIFY_DIR/tar"
+          unzip -q "$ZIP_ARCHIVE" -d "$VERIFY_DIR/zip"
+          for format in tar zip; do
+            ROOT="$VERIFY_DIR/$format/$PACKAGE_BASENAME"
+            cmp "dist/stage/$PACKAGE_BASENAME/SHA256SUMS.txt" "$ROOT/SHA256SUMS.txt"
+            bash upgrade.sh --source "$ROOT" --verify-only
+            # Exercise the shipped entry point with its own helper and default path.
+            bash "$ROOT/upgrade.sh" --verify-only
+            bash "$ROOT/deploy.sh" --help > /dev/null
+            bash "$ROOT/uninstall.sh" --help > /dev/null
+            node "$ROOT/tools/reissue-root.js" --help > /dev/null
+          done
 
           if ! tar -tzf "$TAR_ARCHIVE" | grep -Fx "$LICENSE_PATH" > /dev/null; then
             echo "Error: LICENSE not found in $TAR_ARCHIVE" >&2

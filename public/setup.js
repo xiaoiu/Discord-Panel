@@ -128,7 +128,7 @@
 
   function readAdminForm() {
     return {
-      username: String($('#setup-admin-username')?.value || '').trim(),
+      username: String($('#setup-admin-username')?.value || ''),
       password: String($('#setup-admin-password')?.value || ''),
       confirmPassword: String($('#setup-admin-confirm')?.value || ''),
     };
@@ -146,8 +146,8 @@
 
   function validateAdminForm() {
     const admin = readAdminForm();
-    if (!/^[A-Za-z0-9_.@-]{2,64}$/.test(admin.username)) {
-      return '用户名需为 2–64 位字母、数字或 . _ @ -';
+    if (!/^[A-Za-z0-9]{2,64}$/.test(admin.username) || admin.username.toLowerCase() === 'root') {
+      return '用户名仅限 2–64 位英文字母或数字，不能使用 root';
     }
     if (admin.password.length < 12 || admin.password.length > 128) {
       return '新密码需至少 12 个字符';

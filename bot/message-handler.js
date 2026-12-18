@@ -99,7 +99,7 @@ function buildInitialRecord({ message, botMentioned, contentForMake, liveConfig 
     botMentioned,
     contentForMake: contentForMake ? contentForMake.slice(0, 8000) : null,
     processingStatus: authorBot ? 'archived' : 'processing',
-    receiptStatus: authorBot ? 'not_applicable' : 'pending',
+    receiptStatus: authorBot ? 'not_applicable' : 'disabled',
     makeStatus: authorBot ? 'bot_message' : botMentioned ? 'pending' : 'not_mentioned',
     makeTargetCount: authorBot
       ? 0
@@ -135,7 +135,7 @@ function createConcurrencyLimiter(max) {
   });
 }
 
-function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, lookupRouting = null, onMemberSeen = null }) {
+function createMessageHandler({ getLiveConfig, getOutboundConfig = getLiveConfig, persistHistory, getBotUserId, lookupRouting = null, onMemberSeen = null }) {
   const limitConcurrency = createConcurrencyLimiter(MAX_CONCURRENT_HANDLERS);
 
   async function processMessage(message) {
@@ -202,7 +202,14 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
     historyRecord.volunteerName = names.volunteerName;
     historyRecord.nameSource = names.nameSource;
 
-    historyRecord.receiptStatus = await sendReceipt(message, names, message.channelId);
+    let config = getOutboundConfig();
+    const activeServer = config?.servers.find((s) => s.guildId === message.guildId);
+    if (config?.receiptDebug === true && activeServer && isAllowedChannel(activeServer, message)) {
+      historyRecord.receiptStatus = await sendReceipt(message, names, message.channelId);
+      // The Discord request may take time. Never reuse the pre-reply
+      // destination list when the routing decision happens later.
+      config = getOutboundConfig();
+    }
     historyRecord.processingStatus = 'processed';
 
     const routing = typeof lookupRouting === 'function'
@@ -223,6 +230,14 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
     }
 
     if (routing.status === 'conflict') {
+      if (contentForMake) {
+        // Retain only the extra fields needed to reconstruct the original payload.
+        const payload = buildMakePayload({ message, member, names, contentForMake });
+        historyRecord.roleIds = payload.roleIds;
+        historyRecord.joinedAt = payload.joinedAt;
+        historyRecord.globalName = payload.globalName;
+        historyRecord.username = payload.username;
+      }
       historyRecord.conflictFlag = true;
       historyRecord.conflictStatus = 'pending';
       historyRecord.conflictReason = routing.conflictReason;
@@ -256,11 +271,32 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
       return;
     }
 
-    let targets = liveConfig.webhookTargets.filter((target) => target.enabled && target.url);
+    const monitored = config?.servers.find((s) => s.guildId === message.guildId);
+    if (!monitored || !isAllowedChannel(monitored, message) || !['matched', 'unmatched'].includes(routing.status)) {
+      historyRecord.makeStatus = 'routing_error';
+      historyRecord.makeTargetCount = 0;
+      historyRecord.processedAt = new Date().toISOString();
+      persistHistory(historyRecord);
+      return;
+    }
+    const configuredCount = config.configuredWebhookCount ?? config.webhookTargets.length;
+    // Count configured rows, including disabled ones. Disabling a destination
+    // must not redirect unassigned people to the remaining manager.
+    if (routing.status === 'unmatched' && (configuredCount > 1 || config.webhookTargets.length > 1)) {
+      historyRecord.makeStatus = 'routing_unmatched';
+      historyRecord.makeTargetCount = 0;
+      historyRecord.processedAt = new Date().toISOString();
+      persistHistory(historyRecord);
+      console.warn('[routing] No matching route for multiple Webhooks. Message held.', {
+        messageId: message.id, configuredCount,
+      });
+      return;
+    }
+    let targets = config.webhookTargets.filter((target) => target.enabled && target.url);
     // SEC-02: Never fall back to broadcasting across all webhooks when a dedicated target is disabled or removed
     if (routing.status === 'matched' && routing.webhookTargetId) {
       targets = targets.filter((t) => t.id === routing.webhookTargetId);
-      if (!targets.length) {
+      if (targets.length !== 1) {
         historyRecord.makeTargetCount = 0;
         historyRecord.makeStatus = 'dedicated_target_unavailable';
         historyRecord.processedAt = new Date().toISOString();
@@ -274,7 +310,7 @@ function createMessageHandler({ getLiveConfig, persistHistory, getBotUserId, loo
     }
     historyRecord.makeTargetCount = targets.length;
 
-    const dryRunSnapshot = currentDryRun();
+    const dryRunSnapshot = config.dryRun !== false || currentDryRun();
     if (dryRunSnapshot) {
       historyRecord.makeStatus = 'dry_run';
       historyRecord.processedAt = new Date().toISOString();

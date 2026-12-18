@@ -36,7 +36,15 @@ const RECEIVED_MESSAGES_TABLES_DDL = `CREATE TABLE IF NOT EXISTS received_messag
   conflict_managers_json TEXT NOT NULL DEFAULT '[]',
   resolved_by TEXT,
   resolved_manager TEXT,
-  resolved_at TEXT
+  resolved_at TEXT,
+  role_ids_json TEXT NOT NULL DEFAULT '[]',
+  joined_at TEXT,
+  routing_notice_read_at TEXT,
+  resend_target_id TEXT,
+  resend_target_hash TEXT,
+  resend_requested_by TEXT,
+  resend_requested_at TEXT,
+  resend_started_at TEXT
 );
 CREATE INDEX IF NOT EXISTS received_messages_by_channel
   ON received_messages(guild_id, channel_id, created_at DESC, message_id DESC);
@@ -92,6 +100,8 @@ const HISTORY_COLUMNS = [
   'make_status', 'make_target_count', 'attachments_json', 'processed_at',
   'routing_manager', 'conflict_flag', 'conflict_status', 'conflict_reason',
   'conflict_managers_json', 'resolved_by', 'resolved_manager', 'resolved_at',
+  'role_ids_json', 'joined_at', 'routing_notice_read_at', 'resend_target_id',
+  'resend_target_hash', 'resend_requested_by', 'resend_requested_at', 'resend_started_at',
 ];
 
 const ADDITIVE_COLUMNS = [
@@ -104,6 +114,14 @@ const ADDITIVE_COLUMNS = [
   ['resolved_by', 'TEXT'],
   ['resolved_manager', 'TEXT'],
   ['resolved_at', 'TEXT'],
+  ['role_ids_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ['joined_at', 'TEXT'],
+  ['routing_notice_read_at', 'TEXT'],
+  ['resend_target_id', 'TEXT'],
+  ['resend_target_hash', 'TEXT'],
+  ['resend_requested_by', 'TEXT'],
+  ['resend_requested_at', 'TEXT'],
+  ['resend_started_at', 'TEXT'],
 ];
 
 function applyHistorySchema(db) {
@@ -120,6 +138,7 @@ function applyHistorySchema(db) {
       }
     }
     db.exec('CREATE INDEX IF NOT EXISTS received_messages_by_conflict ON received_messages(conflict_flag, conflict_status, created_at DESC)');
+    db.exec('CREATE INDEX IF NOT EXISTS received_messages_by_delivery ON received_messages(make_status, created_at DESC)');
     db.exec('COMMIT');
     return columns;
   } catch (err) {

@@ -18,6 +18,8 @@ const PAGE_FILES = Object.freeze({
 });
 
 const ASSET_FILES = Object.freeze({
+  '/username.js': { file: 'username.js', type: 'text/javascript; charset=utf-8' },
+  '/routing-inbox.js': { file: 'routing-inbox.js', type: 'text/javascript; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
   '/setup.js': { file: 'setup.js', type: 'text/javascript; charset=utf-8' },
   '/login-crypto.js': { file: 'login-crypto.js', type: 'text/javascript; charset=utf-8' },

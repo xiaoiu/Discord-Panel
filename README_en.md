@@ -27,12 +27,23 @@
 
 | Module | Core Capabilities | Security & Engineering Details |
 | :--- | :--- | :--- |
-| **Overview & Safety Mode** | Displays monitored servers, parent channels, threads, and enabled webhook counts in real time | Enables `Dry-run` by default to block all outbound requests; clicking the top-bar account badge 5 times reveals the segmented Safety Mode slider |
+| **Overview & Safety Mode** | Displays monitored servers, parent channels, threads, and enabled webhook counts in real time | Dry-run blocks Make deliveries and resends by default. Click the account badge five times to change the safety mode. |
 | **Volunteer Routing** | Supports `.xlsx` batch imports and single-entry creation of volunteer `UserID -> Manager` mappings | Persisted with `AES-256-GCM` encrypted payloads + `HMAC-SHA256` blind indexes, leaving no plaintext rosters in the database |
 | **Conflict Interception & Resolution** | When the same `UserID` appears on multiple managers' rosters, involved managers, their supervising middles, and BOSS can view it; cross-middle conflicts can only be resolved by BOSS | Matching messages automatically **pause Make forwarding**, are retained locally as pending, and await supervisor ownership confirmation |
 | **Message History** | Paginated browsing of locally archived messages, receipt statuses, and attachments by server and parent channel / thread | Archives only messages actually received after enabling without backfilling the Discord history API; supports instant keyword filtering |
 | **Multi-Target Webhooks** | Configure any number of HTTPS Make webhook targets with independent enable/disable toggles | Permanently masked in the UI after submission; full URLs stay in server-side controlled configuration and never appear in frontend code or logs |
 | **Accounts & Audit** | Four-tier hierarchy (BOSS `boss` -> Middle `middle` -> Manager `manager` -> Volunteer; hidden `root` disaster recovery) + dedicated Audit Log page | Authentication uses `PBKDF2 + HMAC` challenge-response with zero plaintext password transmission and tracks the last 5 passwords to prevent reuse |
+
+---
+
+## Routing and receipts
+
+- Under **Volunteer Routing → Pending Conflict Messages**, select individual messages or the whole group. **Assign only** keeps eligible messages under **Assigned, unsent**. **Assign and resend** asks you to confirm the selected messages, manager and one Make destination. Unchecked messages stay pending. Check **Message History** for the result. If delivery is uncertain, check Make before taking further action.
+- For a monitored message from a person that mentions the bot and contains text, an unlisted sender can use the only configured webhook if it is valid and enabled. With two or more configured webhooks, including disabled ones, the bot holds the message and notifies BOSS and Root under **Unrouted messages**. A matched route retains its existing dedicated or all-enabled delivery setting.
+- Under **Servers & Channels → Bot settings**, BOSS and Root can enable **Debugging mode** for Discord receipts. It defaults to off. When enabled, the bot also replies to people who do not mention it in monitored channels. Make safety mode is independent. Resends do not generate Discord receipts.
+- New usernames require 2–64 English letters or digits. The name `root` is reserved. Existing names are unchanged.
+
+Upgrade both processes for these delivery rules to apply. Review any local Bot changes before using `--update-bot` with `upgrade.sh`.
 
 ---
 
@@ -53,7 +64,7 @@ flowchart LR
     end
 
     subgraph Decision["Volunteer Routing Decision"]
-        UNIQ["Unique Ownership / No Conflict"]
+        UNIQ["Matched route or single unmatched destination"]
         CONF["Cross-Manager Roster Conflict<br/>Pause Forwarding · Mark Pending"]
     end
 
@@ -61,7 +72,7 @@ flowchart LR
     ADMIN["Manager / Middle / BOSS<br/>Web Console Resolution"]
 
     DG --> BOT
-    BOT -->|"Fixed Receipt Reply"| DR
+    BOT -->|"Receipts only when debugging"| DR
     BOT <-->|"HMAC Blind-Index Lookup"| DB_MSG
     BOT --> UNIQ
     BOT --> CONF
@@ -88,6 +99,8 @@ Download the workflow-built `Discord-Panel-*.zip` or `Discord-Panel-*.tar.gz` as
 - **New server** — Use `deploy.sh` as described in the [deployment guide](https://github.com/xiaoiu/Discord-Panel/blob/main/docs/DEPLOY.md).
 - **Existing systemd installation** — Back up your installation. From the extracted directory, run `sudo bash upgrade.sh --source . --dry-run`. Review the plan, then repeat without `--dry-run` to apply it. The current updater accepts only `VERSION=1.3.2`.
 - **Bot updates** — Both services stop briefly during the upgrade. The default preserves the standalone Bot code. Add `--update-bot` only if you intend to replace it, including local patches. See the [upgrade and recovery guide](https://github.com/xiaoiu/Discord-Panel/blob/main/docs/UPGRADE.md).
+
+Keep the extracted `tools/` directory. Run `bash upgrade.sh --source . --verify-only` from the package root to check files without root privileges. This check exits with an error if verification fails. During an upgrade or dry run, a failed check displays a WARNING and defaults to No. Select Yes and press Enter to proceed. The `--yes` flag cannot dismiss this warning or confirm a permanent uninstall with `--purge`. For unattended fresh installations, use `sudo bash deploy.sh --yes`. All terminal tools support `--help` and `NO_COLOR=1`.
 
 Release archives omit `start-panel.sh`, tests and the documentation directory. The following local instructions apply to a cloned repository.
 
@@ -140,6 +153,7 @@ When starting for the first time and visiting `http://127.0.0.1:3000/setup.html`
 ├── routes/                                  # REST API routes
 ├── public/                                  # Frontend views, styles, and bilingual engine
 ├── tests/                                   # Access policy, account migration, and security regression tests
+├── tools/panel-cli.sh                       # Terminal prompts, progress and warnings
 ├── tools/reissue-root.js                    # Root disaster-recovery credential reissue tool
 └── docs/                                    # Deployment/upgrade guides and engineering wiki
 ```

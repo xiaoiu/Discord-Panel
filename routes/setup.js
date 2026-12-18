@@ -131,11 +131,11 @@ async function handleSetupComplete(req, res, setupRequired) {
   try {
     const body = await readBody(req, 32 * 1024);
     const dbPath = path.resolve(String(body.dbPath || '').trim());
-    const username = String(body.username || '').trim();
+    const username = typeof body.username === 'string' ? body.username : '';
     const loginSalt = String(body.loginSalt || '').trim();
     const loginVerifier = String(body.loginVerifier || '').trim();
-    if (!/^[A-Za-z0-9_.@-]{2,64}$/.test(username) || username.toLowerCase() === 'root') {
-      throw new HttpError(400, '用户名需为 2–64 位字母、数字或 . _ @ -');
+    if (!/^[A-Za-z0-9]{2,64}$/.test(username) || username.toLowerCase() === 'root') {
+      throw new HttpError(400, '用户名仅限 2–64 位英文字母或数字，不能使用 root');
     }
     const matCheck = validateLoginMaterial(loginSalt, loginVerifier);
     if (!matCheck.ok) {
@@ -178,17 +178,18 @@ async function handleSetupComplete(req, res, setupRequired) {
       }
       const created = accounts.createUser({
         username,
-        role: 'boss',
+        role: 'founder',
         passwordHash: '',
         loginSalt,
         loginVerifier,
         disabled: false,
         hidden: false,
+        mustChangePassword: false,
       });
       accounts.recordPasswordHistory(created.id, username, loginVerifier, 'setup', loginSalt);
       ensureServerEccKey();
       createRootCredential(loginVerifier);
-      accounts.setInitialBossId(created.id);
+      accounts.setInitialFounderId(created.id);
       accounts.setMeta('setup_completed', '1');
       accounts.setMeta(META_KEY, '');
       accounts.audit({ actor: username, action: 'setup.complete', target: username, ip, detail: { dbPath } });

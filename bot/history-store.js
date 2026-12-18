@@ -8,8 +8,8 @@ const INSERT_SQL = `INSERT INTO received_messages (
   server_nickname, display_name, volunteer_name, name_source, content, bot_mentioned,
   content_for_make, processing_status, receipt_status, make_status, make_target_count,
   attachments_json, processed_at, routing_manager, conflict_flag, conflict_status,
-  conflict_reason, conflict_managers_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  conflict_reason, conflict_managers_json, role_ids_json, joined_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(message_id) DO UPDATE SET
   guild_id=excluded.guild_id, channel_id=excluded.channel_id, parent_id=excluded.parent_id,
   created_at=excluded.created_at, user_id=excluded.user_id, author_bot=excluded.author_bot, username=excluded.username,
@@ -22,7 +22,10 @@ ON CONFLICT(message_id) DO UPDATE SET
   attachments_json=excluded.attachments_json, processed_at=excluded.processed_at,
   routing_manager=excluded.routing_manager, conflict_flag=excluded.conflict_flag,
   conflict_status=excluded.conflict_status, conflict_reason=excluded.conflict_reason,
-  conflict_managers_json=excluded.conflict_managers_json`;
+  conflict_managers_json=excluded.conflict_managers_json,
+  role_ids_json=excluded.role_ids_json, joined_at=excluded.joined_at
+WHERE received_messages.resolved_at IS NULL AND received_messages.conflict_flag = 0
+  AND received_messages.make_status NOT IN ('routing_unmatched', 'routing_conflict')`;
 
 function createHistoryStore(dbPath) {
   const db = new DatabaseSync(dbPath);
@@ -31,7 +34,7 @@ function createHistoryStore(dbPath) {
 
   function persistHistory(record) {
     try {
-      writeHistory.run(
+      const saved = writeHistory.run(
         record.messageId,
         record.guildId,
         record.channelId,
@@ -59,8 +62,10 @@ function createHistoryStore(dbPath) {
         record.conflictStatus || 'none',
         record.conflictReason || null,
         JSON.stringify(record.conflictManagers || []),
+        JSON.stringify(record.roleIds || []),
+        record.joinedAt || null,
       );
-      return true;
+      return saved.changes === 1;
     } catch (error) {
       console.error('[archive] Could not save received message', {
         messageId: record.messageId,

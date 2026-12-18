@@ -9,7 +9,9 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/i18n.js" defer></script>
   <script src="/http-compat.js" defer></script>
+  <script src="/username.js" defer></script>
   <script src="/login-crypto.js" defer></script>
+  <script src="/routing-inbox.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body data-page="{{PAGE}}">
@@ -31,7 +33,7 @@
         <label class="language-control login-language-control"><span>面板语言</span><select class="panel-language-select" aria-label="面板显示语言"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
         <p class="eyebrow">PANEL ACCESS</p>
         <h1 id="login-title">面板登录</h1>
-        <p class="muted">请使用 BOSS、中层或管理者账户登录控制台。</p>
+        <p class="muted">请使用 Founder、Manager 或 Operator 账户登录控制台。</p>
         <form id="login-form" autocomplete="on">
           <label>账号<input id="login-username" name="username" type="text" lang="en" inputmode="email" pattern="[A-Za-z0-9]+" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" required maxlength="64"></label>
           <label>密码<input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="128"></label>
@@ -39,6 +41,26 @@
         </form>
         <div id="login-error" class="form-error" role="alert" aria-live="polite"></div>
         <p class="login-foot">管理界面 · Discord 消息与路由配置</p>
+      </div>
+    </section>
+  </div>
+
+  <div id="force-password-screen" class="login-wrap" hidden>
+    <section class="login-card force-password-card" aria-labelledby="force-password-title">
+      <div class="login-main force-password-main">
+        <p class="eyebrow">SECURITY REQUIREMENT</p>
+        <h1 id="force-password-title">请先修改临时密码</h1>
+        <p class="muted">首次登录或密码被重置后，必须设置新的个人密码后才能进入控制台。</p>
+        <form id="force-password-form" autocomplete="on">
+          <label>当前临时密码<input id="force-current-password" type="password" autocomplete="current-password" required maxlength="128"></label>
+          <label>新密码（至少 12 位）<input id="force-new-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+          <label>再次输入新密码<input id="force-confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+          <div class="dialog-actions">
+            <button class="button primary" type="submit" id="force-password-submit">更新密码并继续</button>
+            <button class="button subtle" type="button" id="force-logout-button">退出登录</button>
+          </div>
+        </form>
+        <div id="force-password-error" class="form-error" role="alert" aria-live="polite"></div>
       </div>
     </section>
   </div>

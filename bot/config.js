@@ -58,6 +58,7 @@ function buildFallbackConfig() {
       ? [{ id: 'legacy-default', name: 'Make 默认目标', url: fallbackUrl, enabled: true }]
       : [],
     dryRun: (process.env.DRY_RUN ?? 'true').toLowerCase() !== 'false',
+    receiptDebug: false,
   };
 }
 
@@ -83,12 +84,27 @@ function validateConfig(candidate) {
       id: String(w.id || ''),
       name: String(w.name || ''),
       url: String(w.url),
-      enabled: Boolean(w.enabled),
+      enabled: w.enabled === true,
     }));
   const dryRun = typeof candidate.dryRun === 'boolean'
     ? candidate.dryRun
     : (process.env.DRY_RUN ?? 'true').toLowerCase() !== 'false';
-  return { servers, webhookTargets, dryRun };
+  return {
+    servers, webhookTargets, dryRun,
+    configuredWebhookCount: candidate.webhookTargets.length,
+    receiptDebug: candidate.receiptDebug === true,
+  };
+}
+
+// Use a fresh snapshot immediately before outbound work. Never fall back
+// to a cached opt-in or a single environment target on a read error.
+function readOutboundConfig() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(panelConfigPath, 'utf8'));
+    return { ...validateConfig(parsed), dryRun: parsed.dryRun !== false };
+  } catch {
+    return null;
+  }
 }
 
 function currentDryRun() {
@@ -127,6 +143,7 @@ module.exports = {
   historyDbPath,
   buildFallbackConfig,
   validateConfig,
+  readOutboundConfig,
   currentDryRun,
   loadConfig,
   createConfigReloader,

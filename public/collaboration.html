@@ -3,7 +3,7 @@
         <div class="section-intro">
           <div>
             <h2>账户管理</h2>
-            <p class="muted">日常账号分为 BOSS、中层与管理者；志愿者不使用面板账号</p>
+            <p class="muted">日常账号分为 Founder、Manager 与 Operator；志愿者不使用面板账号</p>
           </div>
         </div>
 
@@ -15,21 +15,34 @@
             <a class="button secondary" href="/accounts.html"><span>查看账户列表</span><span aria-hidden="true">→</span></a>
           </div>
           <form id="add-user-form" class="form-grid compact user-create">
-            <label>用户名<input id="new-username" autocomplete="off" minlength="2" maxlength="64" required></label>
+            <label>用户名<input id="new-username" type="text" lang="en" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" pattern="[A-Za-z0-9]+" autocomplete="off" minlength="2" maxlength="64" required><span class="field-hint">2–64 位英文字母或数字</span></label>
             <label>临时密码（至少 12 位）<input id="new-user-password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
             <label>角色
               <select id="new-user-role">
-                <option value="manager">管理者</option>
-                <option value="middle">中层</option>
-                <option value="boss">BOSS</option>
+                <option value="operator">Operator</option>
+                <option value="manager">Manager</option>
               </select>
             </label>
-            <label id="new-user-supervisor-wrap">上级中层
+            <label id="new-user-supervisor-wrap">上级 Manager
               <select id="new-user-supervisor">
-                <option value="">未分配（仅 BOSS 可见）</option>
+                <option value="">未分配（仅 Founder 可见）</option>
               </select>
             </label>
             <div class="form-actions"><button class="button primary" type="submit">添加账户</button></div>
+          </form>
+        </article>
+
+        <article id="rename-self-card" class="panel-card">
+          <div class="card-heading">
+            <div>
+              <h3>修改我的用户名</h3>
+            </div>
+          </div>
+          <p class="muted card-lead">更改用户名后密码保持不变，关联的权限、路由与 Webhook 归属会自动同步。</p>
+          <form id="rename-self-form" class="form-grid compact">
+            <label>当前用户名<input id="my-current-username" type="text" readonly></label>
+            <label>新用户名<input id="my-new-username" type="text" lang="en" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" pattern="[A-Za-z0-9]+" autocomplete="username" minlength="2" maxlength="64" required><span class="field-hint">2–64 位英文字母或数字</span></label>
+            <div class="form-actions"><button class="button primary" type="submit">更新用户名</button></div>
           </form>
         </article>
 
@@ -67,7 +80,7 @@
             </div>
             <button id="root-bootstrap-open" class="button secondary">验证并查看</button>
           </div>
-          <p class="muted">加密存放在 accounts.sqlite（AES-256-GCM + P-256 ECDH）；需初始 BOSS 密码与服务器密钥同时正确才能解密，领取后立即清除</p>
+          <p class="muted">加密存放在 accounts.sqlite（AES-256-GCM + P-256 ECDH）；需初始 Founder 密码与服务器密钥同时正确才能解密，领取后立即清除</p>
         </article>
 
         <article class="panel-card subpage-entry-card">
@@ -93,4 +106,4 @@
         </article>
       </section>
 
-<dialog id="root-bootstrap-dialog" class="cue-dialog"><div class="dialog-heading"><h2>领取一次性 Root 凭据</h2><p class="muted">请使用初始 BOSS 密码验证。凭据只显示一次，请立即复制到密码管理器。</p></div><form id="root-bootstrap-form" class="dialog-form"><label>初始 BOSS 密码<input id="root-bootstrap-password" type="password" autocomplete="current-password" maxlength="128" required></label><div id="root-bootstrap-error" class="form-error" role="alert"></div><div class="dialog-actions"><button id="root-bootstrap-submit" class="button primary" type="submit">验证并显示</button><button class="button subtle" type="button" data-close-dialog>取消</button></div></form><div id="root-bootstrap-result" hidden><label>用户名<div id="root-bootstrap-username-value" class="masked-value"></div></label><label class="bootstrap-password-label">一次性密码<div id="root-bootstrap-password-value" class="masked-value bootstrap-password"></div></label><div class="dialog-actions"><button id="root-bootstrap-copy" class="button primary" type="button">复制密码</button><button id="root-bootstrap-close" class="button subtle" type="button">完成并关闭</button></div></div></dialog>
+<dialog id="root-bootstrap-dialog" class="cue-dialog"><div class="dialog-heading"><h2>领取一次性 Root 凭据</h2><p class="muted">请使用初始 Founder 密码验证。凭据只显示一次，请立即复制到密码管理器。</p></div><form id="root-bootstrap-form" class="dialog-form"><label>初始 Founder 密码<input id="root-bootstrap-password" type="password" autocomplete="current-password" maxlength="128" required></label><div id="root-bootstrap-error" class="form-error" role="alert"></div><div class="dialog-actions"><button id="root-bootstrap-submit" class="button primary" type="submit">验证并显示</button><button class="button subtle" type="button" data-close-dialog>取消</button></div></form><div id="root-bootstrap-result" hidden><label>用户名<div id="root-bootstrap-username-value" class="masked-value"></div></label><label class="bootstrap-password-label">一次性密码<div id="root-bootstrap-password-value" class="masked-value bootstrap-password"></div></label><div class="dialog-actions"><button id="root-bootstrap-copy" class="button primary" type="button">复制密码</button><button id="root-bootstrap-close" class="button subtle" type="button">完成并关闭</button></div></div></dialog>
